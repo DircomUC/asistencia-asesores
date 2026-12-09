@@ -48,7 +48,16 @@ const txtDesvio = d => d === 0 ? 'a la hora' : (d > 0 ? '+' : '−') + durTxt(d)
 const validas = ms => ms.filter(m => !m.anulada).sort((a, b) => a.ts - b.ts);
 const siguiente = ms => { const v = validas(ms); if (!v.length) return 'entrada'; const i = TIPOS.indexOf(v[v.length - 1].tipo); return i < 0 || i >= 3 ? null : TIPOS[i + 1]; };
 const laborable = (dia, cfg) => cfg.dias.includes(wdDe(dia)) && !(cfg.feriados || []).includes(isoDe(dia));
-const cargarScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('No se pudo cargar ' + src)); document.head.appendChild(s); });
+// Huellas de integridad (SRI): el navegador rechaza la librería si alguien la altera en el servidor externo.
+const SRI = {
+  "https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js": "sha384-ZaR6mWzmJtrRibZ1Vm7SoHFr8OXjyAuGAXalGDKqbxFT18oi/z+oZLIRFkpeNor1",
+  "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js": "sha384-I1LYojsZ5RM1cOda44Z2h42Qa6YfsQ1XkXxREnhp4ueYBR/4d1pG1K+NZM537Vsj",
+  "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js": "sha384-Ke0FJhH7LyRqDxZ0wt+/OXV38yfQVu7g9VPEEGjYmB4RVOY/ta04uecRhsMwT7V3",
+  "https://www.gstatic.com/firebasejs/10.14.1/firebase-messaging-compat.js": "sha384-HY9kcCUNf5iP55Q7dt4qtyKGMq0L6BbtAwNb4LYA6MXDWUL8DRlsj1xhtwKBZ2BL",
+  "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js": "sha384-NElt3Op+9NBMCYaef5HxeJmU4Xeard/Lku8ek6hoPTvYkQPh3zLIrJP7KiRocsxO",
+  "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css": "sha384-c6Rcwz4e4CITMbu/NBmnNS8yN2sC3cUElMEMfP3vqqKFp7GOYaaBBCqmaWBjmkjb"
+};
+const cargarScript = src => new Promise((ok, no) => { const s = document.createElement('script'); s.src = src; if (SRI[src]) { s.integrity = SRI[src]; s.crossOrigin = 'anonymous'; } s.onload = ok; s.onerror = () => no(new Error('No se pudo cargar ' + src)); document.head.appendChild(s); });
 const ubicacion = () => new Promise(ok => {
   const sim = () => ({ gps: 'ok', lat: -2.8974 + (Math.random() - .5) * .001, lng: -79.0045 + (Math.random() - .5) * .001, acc: 15 }); // solo vista previa
   if (!navigator.geolocation) return ok(DEMO ? sim() : { gps: 'sin', lat: null, lng: null, acc: null });
@@ -71,7 +80,7 @@ async function apiFirebase() {
   const auth = fb.auth(), db = fb.firestore(), TS = () => fb.firestore.FieldValue.serverTimestamp();
   // Los asesores entran con un usuario simple; el administrador puede entrar con su correo real.
   const correo = u => { u = String(u).trim().toLowerCase(); return u.includes('@') ? u : u + '@' + DOMINIO; };
-  const err = e => { const c = (e && e.code) || ''; return /invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login/.test(c) ? 'Usuario o contraseña incorrectos.' : /too-many-requests/.test(c) ? 'Demasiados intentos. Espera unos minutos.' : /email-already-in-use/.test(c) ? 'Ese usuario ya existe.' : /weak-password/.test(c) ? 'La contraseña debe tener al menos 6 caracteres.' : /network/.test(c) ? 'Sin conexión a internet.' : /permission/.test(c) ? 'No tienes permiso para esta acción.' : (e && e.message) || 'Error inesperado.'; };
+  const err = e => { const c = (e && e.code) || ''; return /invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login/.test(c) ? 'Usuario o contraseña incorrectos.' : /too-many-requests/.test(c) ? 'Demasiados intentos. Espera unos minutos.' : /email-already-in-use/.test(c) ? 'Ese usuario ya existe.' : /weak-password/.test(c) ? 'La contraseña debe tener al menos 8 caracteres.' : /network/.test(c) ? 'Sin conexión a internet.' : /permission/.test(c) ? 'No tienes permiso para esta acción.' : (e && e.message) || 'Error inesperado.'; };
   const ms = v => v && v.toMillis ? v.toMillis() : (v ?? null);
   const conv = d => { const x = d.data({ serverTimestamps: 'estimate' }); for (const k of ['ts', 'programada', 'enviada', 'vence', 'respondida', 'anuladaEn']) if (x[k] != null) x[k] = ms(x[k]); return { id: d.id, ...x }; };
   const escuchar = (q, cb) => q.onSnapshot(s => cb(s.docs.map(conv)), e => { console.error(e); toast(err(e), true); });
@@ -105,6 +114,7 @@ async function apiFirebase() {
     usuarios: cb => escuchar(db.collection('usuarios'), cb),
     tokens: cb => db.collection('tokens').onSnapshot(s => cb(Object.fromEntries(s.docs.map(d => [d.id, (d.data().lista || []).length]))), () => cb({})),
     async crearUsuario(d) {
+      if (String(d.clave).length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
       const sec = fb.apps.find(a => a.name === 'secundaria') || fb.initializeApp(CFGF, 'secundaria');
       let cred; try { cred = await sec.auth().createUserWithEmailAndPassword(correo(d.usuario), d.clave); } catch (e) { throw new Error(err(e)); }
       await sec.auth().signOut();
@@ -115,6 +125,7 @@ async function apiFirebase() {
     anular: (id, motivo) => db.doc('marcas/' + id).update({ anulada: true, motivoAnulacion: motivo, anuladaPor: yo.uid, anuladaEn: TS() }).catch(e => { throw new Error(err(e)); }),
     async cambiarClave(actual, nueva) {
       const u = auth.currentUser;
+      if (String(nueva).length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
       try { await u.reauthenticateWithCredential(fb.auth.EmailAuthProvider.credential(u.email, actual)); await u.updatePassword(nueva); } catch (e) { throw new Error(err(e)); }
     },
     estadoAvisos() {
@@ -176,7 +187,7 @@ function apiDemo() {
     tokens: cb => sub(() => cb(S.tokens || {})),
     async crearUsuario(d) {
       if (Object.values(S.usuarios).some(x => x.usuario === d.usuario.toLowerCase())) throw new Error('Ese usuario ya existe.');
-      if (d.clave.length < 6) throw new Error('La contraseña debe tener al menos 6 caracteres.');
+      if (d.clave.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
       const uid = rid(); S.usuarios[uid] = { usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null }; S.claves[uid] = d.clave; save();
     },
     async actualizarUsuario(uid, c) { Object.assign(S.usuarios[uid], c); save(); },
@@ -357,12 +368,13 @@ function vistaAsesor() {
   function pintarClave() {
     $('#vista').innerHTML = `<h2>Cambiar contraseña</h2><form class="form" id="fClave" style="margin-top:16px">
       <label>Contraseña actual<input type="password" name="a" autocomplete="current-password" required></label>
-      <label>Nueva contraseña<input type="password" name="n" minlength="6" autocomplete="new-password" required></label>
-      <label>Repite la nueva contraseña<input type="password" name="r" minlength="6" autocomplete="new-password" required></label>
+      <label>Nueva contraseña (mínimo 8)<input type="password" name="n" minlength="8" autocomplete="new-password" required></label>
+      <label>Repite la nueva contraseña<input type="password" name="r" minlength="8" autocomplete="new-password" required></label>
       <button class="prim">Guardar</button><p class="err" id="cErr"></p></form>`;
     $('#fClave').addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target; $('#cErr').textContent = '';
       if (f.n.value !== f.r.value) { $('#cErr').textContent = 'Las contraseñas nuevas no coinciden.'; return; }
+      if (f.n.value.length < 8) { $('#cErr').textContent = 'La contraseña debe tener al menos 8 caracteres.'; return; }
       try { await api.cambiarClave(f.a.value, f.n.value); f.reset(); toast('Contraseña actualizada.'); } catch (x) { $('#cErr').textContent = x.message; }
     });
   }
@@ -434,7 +446,7 @@ function vistaAdmin() {
     const el = $('#mapa'); if (!el) return;
     try {
       if (!window.L) {
-        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; document.head.appendChild(l);
+        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; if (SRI[l.href]) { l.integrity = SRI[l.href]; l.crossOrigin = 'anonymous'; } document.head.appendChild(l);
         await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
       }
       if (!mapa || mapa.getContainer() !== el) {
@@ -538,7 +550,7 @@ function vistaAdmin() {
       <details ${abierto ? 'open' : ''}><summary id="sumN">Crear un asesor</summary><form class="rejilla" id="fNuevo">
         <label>Nombre completo<input name="nombre" required maxlength="80"></label>
         <label>Usuario<input name="usuario" required pattern="[a-z0-9._-]{3,30}" title="Solo minúsculas, números, punto o guion" autocapitalize="none" placeholder="ej. asesor16"></label>
-        <label>Contraseña temporal<input name="clave" minlength="6" required></label>
+        <label>Contraseña temporal (mínimo 8)<input name="clave" minlength="8" required></label>
         <label>Lugar asignado<input name="lnom" placeholder="Ej.: Oficina matriz"></label>
         <label>Latitud<input name="lat" inputmode="decimal" placeholder="-2.8974"></label><label>Longitud<input name="lng" inputmode="decimal" placeholder="-79.0045"></label>
         <label>Radio permitido (m)<input name="radio" type="number" min="30" max="5000" value="150"></label>
