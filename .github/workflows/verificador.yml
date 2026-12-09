@@ -1,0 +1,28 @@
+name: Verificador de presencia
+on:
+  schedule:
+    # Cada 10 minutos de 07:00 a 17:59 hora de Ecuador (12:00-22:59 UTC), lunes a sábado.
+    # El script revisa los días laborables y feriados configurados en la app.
+    - cron: '*/10 12-22 * * 1-6'
+  workflow_dispatch:
+concurrency:
+  group: verificador
+  cancel-in-progress: false
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Instalar
+        working-directory: verificador
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Verificar
+        working-directory: verificador
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          APP_URL: ${{ vars.APP_URL }}
+        run: node verificador.js
