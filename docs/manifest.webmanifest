@@ -1,0 +1,20 @@
+{
+  "name": "Asistencia de asesores · Universidad Católica de Cuenca",
+  "short_name": "Asistencia",
+  "description": "Marcación de asistencia y verificaciones de presencia",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "lang": "es",
+  "icons": [
+    {
+      "src": "icono.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
