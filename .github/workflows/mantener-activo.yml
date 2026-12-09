@@ -1,0 +1,21 @@
+name: Mantener activo
+# GitHub pausa las tareas programadas de un repositorio público tras 60 días sin cambios.
+# Este flujo deja un pequeño cambio dos veces al mes para que eso no ocurra.
+on:
+  schedule:
+    - cron: '0 14 1,15 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  actividad:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          date -u > .actividad
+          git config user.name "asistencia-bot"
+          git config user.email "asistencia-bot@users.noreply.github.com"
+          git add .actividad
+          git commit -m "Actividad automática" || exit 0
+          git push
