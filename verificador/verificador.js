@@ -3,13 +3,17 @@
    1) La primera vez del día sortea las horas de verificación de cada asesor.
    2) Envía la notificación a quien le toca (solo si está en jornada).
    3) Marca "sin respuesta" las que vencieron. */
-const admin = require('firebase-admin');
+const { initializeApp, cert, applicationDefault } = require('firebase-admin/app');
+const { getFirestore, Timestamp, FieldValue } = require('firebase-admin/firestore');
+const { getMessaging } = require('firebase-admin/messaging');
 
+// Sin llaves: GitHub Actions se identifica ante Google con Workload Identity Federation.
+// (Si existiera el secreto FIREBASE_SERVICE_ACCOUNT, se usaría en su lugar.)
 const cuenta = process.env.FIREBASE_SERVICE_ACCOUNT;
-if (!cuenta) { console.error('Falta el secreto FIREBASE_SERVICE_ACCOUNT.'); process.exit(1); }
-admin.initializeApp({ credential: admin.credential.cert(JSON.parse(cuenta)) });
-const db = admin.firestore();
-const { Timestamp, FieldValue } = admin.firestore;
+initializeApp(cuenta
+  ? { credential: cert(JSON.parse(cuenta)) }
+  : { credential: applicationDefault(), projectId: process.env.FIREBASE_PROJECT_ID || 'asistencia-asesores' });
+const db = getFirestore();
 const APP_URL = (process.env.APP_URL || '').replace(/\/?$/, '/');
 
 const OFF = 5 * 3600e3; // Ecuador UTC-5
@@ -84,7 +88,7 @@ async function enviar(dia, cfg, now) {
     await d.ref.update({ visible: true, estado: 'enviada', enviada: Timestamp.fromMillis(now), vence: Timestamp.fromMillis(vence) });
     const tk = await db.doc('tokens/' + v.uid).get(), lista = tk.exists ? (tk.data().lista || []) : [];
     if (!lista.length) { console.log('Sin equipos registrados para', v.uid); continue; }
-    const r = await admin.messaging().sendEachForMulticast({
+    const r = await getMessaging().sendEachForMulticast({
       tokens: lista,
       webpush: {
         headers: { Urgency: 'high', TTL: String(cfg.plazoMin * 60) },
