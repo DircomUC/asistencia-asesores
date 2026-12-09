@@ -30,7 +30,7 @@ async function main() {
   const cs = await db.doc('config/general').get();
   const c = cs.exists ? cs.data() : {};
   const cfg = { ...DEF, ...c, horario: { ...DEF.horario, ...(c.horario || {}) } };
-  if (!cfg.dias.includes(p.wd) || (cfg.feriados || []).includes(iso)) { console.log('Hoy no es laborable:', iso); return; }
+  if (!cfg.dias.includes(p.wd) || (cfg.feriados || []).includes(iso)) { console.log('Hoy no es laborable.'); return; }
   await agendar(dia, cfg);
   await enviar(dia, cfg, now);
   await cerrar(dia, now);
@@ -67,7 +67,7 @@ async function agendar(dia, cfg) {
       total++;
     }
     t.set(ref, { creada: FieldValue.serverTimestamp(), total });
-    console.log(`Agenda ${dia}: ${total} verificaciones sorteadas para ${us.size} asesores.`);
+    console.log('Agenda del día preparada.');
   });
 }
 
@@ -75,7 +75,7 @@ async function enviar(dia, cfg, now) {
   const pend = (await db.collection('verificaciones').where('dia', '==', dia).where('visible', '==', false).get()).docs
     .filter(d => d.data().estado === 'programada' && d.data().programada.toMillis() <= now);
   if (!pend.length) return;
-  const ultima = {};
+  const ultima = {}; let enviadas = 0, sinEquipo = 0;
   (await db.collection('marcas').where('dia', '==', dia).get()).docs.map(d => d.data()).filter(m => !m.anulada)
     .sort((a, b) => a.ts.toMillis() - b.ts.toMillis()).forEach(m => { ultima[m.uid] = m.tipo; });
   for (const d of pend) {
@@ -87,7 +87,7 @@ async function enviar(dia, cfg, now) {
     const vence = now + cfg.plazoMin * 6e4;
     await d.ref.update({ visible: true, estado: 'enviada', enviada: Timestamp.fromMillis(now), vence: Timestamp.fromMillis(vence) });
     const tk = await db.doc('tokens/' + v.uid).get(), lista = tk.exists ? (tk.data().lista || []) : [];
-    if (!lista.length) { console.log('Sin equipos registrados para', v.uid); continue; }
+    if (!lista.length) { sinEquipo++; continue; }
     const r = await getMessaging().sendEachForMulticast({
       tokens: lista,
       webpush: {
@@ -98,8 +98,10 @@ async function enviar(dia, cfg, now) {
     });
     const malos = lista.filter((_, i) => !r.responses[i].success && /registration-token-not-registered|invalid-registration-token|invalid-argument/.test((r.responses[i].error || {}).code || ''));
     if (malos.length) await tk.ref.update({ lista: FieldValue.arrayRemove(...malos) });
-    console.log(`Enviada a ${v.uid}: ${r.successCount} de ${lista.length} equipos.`);
+    enviadas++;
   }
+  // Registro público mínimo: solo totales, sin identificadores ni horas.
+  console.log(`Verificaciones enviadas: ${enviadas}. Sin notificaciones activas: ${sinEquipo}.`);
 }
 
 async function cerrar(dia, now) {
