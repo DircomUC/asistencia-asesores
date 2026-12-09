@@ -8,21 +8,28 @@ on:
 concurrency:
   group: verificador
   cancel-in-progress: false
+permissions:
+  contents: read
+  id-token: write
 jobs:
   verificar:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      # Acceso a Firebase sin llaves guardadas (Workload Identity Federation)
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/714659016979/locations/global/workloadIdentityPools/github/providers/github
+          service_account: firebase-adminsdk-fbsvc@asistencia-asesores.iam.gserviceaccount.com
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - name: Instalar
         working-directory: verificador
         run: npm install --omit=dev --no-audit --no-fund
       - name: Verificar
         working-directory: verificador
         env:
-          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
           APP_URL: ${{ vars.APP_URL }}
         run: node verificador.js
