@@ -134,3 +134,22 @@ fieldset{border:0;padding:0;margin:0;display:grid;gap:8px}legend{font-weight:600
 .leyenda li button:hover{background:var(--card)}
 .leyenda p{margin:4px 0 0;color:var(--mute);font-size:11px}
 .leyenda .todos{min-height:30px;margin-top:6px;font-size:12px;padding:0 10px}
+
+.aviso-suave{background:var(--card);color:var(--ink);border-radius:8px;padding:10px 12px;font-size:14px}
+.mini{min-height:34px;padding:0 10px;font-size:13px;margin-top:6px;display:block}
+.banner-inst{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(560px,calc(100% - 24px));background:var(--bg);color:var(--ink);border:1px solid var(--line);border-top:4px solid var(--rojo);border-radius:14px;box-shadow:0 12px 40px rgba(0,0,0,.3);padding:14px;display:grid;grid-template-columns:48px 1fr;gap:10px 12px;align-items:center;z-index:55;animation:sube .25s ease-out}
+.banner-inst img{border-radius:10px;display:block}
+.banner-inst b{display:block;font-size:15px}.banner-inst span{font-size:13.5px;color:var(--mute)}
+.banner-inst .acc{grid-column:1/-1;display:flex;gap:8px;justify-content:flex-end}
+@keyframes sube{from{transform:translate(-50%,20px);opacity:0}}
+.recorrido{position:fixed;inset:0;z-index:70}
+.recorrido.centro{background:rgba(0,0,0,.6)}
+.recorrido .foco{position:fixed;border-radius:12px;box-shadow:0 0 0 9999px rgba(0,0,0,.6);outline:3px solid var(--rojo);pointer-events:none;transition:left .3s ease,top .3s ease,width .3s ease,height .3s ease}
+.recorrido.centro .foco{display:none}
+.recorrido .globo{position:fixed;background:var(--bg);color:var(--ink);border-radius:14px;padding:18px;display:grid;gap:10px;border-top:5px solid var(--rojo);box-shadow:0 16px 50px rgba(0,0,0,.4);max-height:calc(100dvh - 24px);overflow:auto;transition:top .3s ease,left .3s ease}
+.recorrido .globo h2{font-size:19px;padding-right:28px}.recorrido .globo p{margin:0;font-size:15px}
+.recorrido .grande{min-height:52px;font-size:16px}
+.recorrido .tut-ico{width:48px;height:48px}
+.recorrido .cerrar-x{position:absolute;top:8px;right:8px;min-height:36px;width:36px;padding:0;border:0;background:none;font-size:24px;line-height:1;color:var(--mute)}
+@media(prefers-reduced-motion:reduce){.recorrido .foco,.recorrido .globo,.banner-inst{transition:none;animation:none}}
+#toast{z-index:80}
