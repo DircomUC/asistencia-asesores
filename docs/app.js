@@ -138,10 +138,21 @@ async function apiFirebase() {
     tokens: cb => db.collection('tokens').onSnapshot(s => cb(Object.fromEntries(s.docs.map(d => [d.id, (d.data().lista || []).length]))), () => cb({})),
     async crearUsuario(d) {
       if (String(d.clave).length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
-      const sec = fb.apps.find(a => a.name === 'secundaria') || fb.initializeApp(CFGF, 'secundaria');
-      let cred; try { cred = await sec.auth().createUserWithEmailAndPassword(correo(d.usuario), d.clave); } catch (e) { throw new Error(err(e)); }
-      await sec.auth().signOut();
-      await db.doc('usuarios/' + cred.user.uid).set({ usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null, creado: TS() });
+      const sec = fb.apps.find(a => a.name === 'secundaria') || fb.initializeApp(CFGF, 'secundaria'), sa = sec.auth();
+      try { await sa.setPersistence(fb.auth.Auth.Persistence.NONE); } catch (e) { }
+      let uid;
+      try { uid = (await sa.createUserWithEmailAndPassword(correo(d.usuario), d.clave)).user.uid; }
+      catch (e) {
+        if (!/email-already-in-use/.test(e.code || '')) throw new Error(err(e));
+        // La cuenta ya existía (por ejemplo, un intento anterior que no terminó): si la contraseña coincide y le falta el perfil, se completa.
+        try { uid = (await sa.signInWithEmailAndPassword(correo(d.usuario), d.clave)).user.uid; }
+        catch (x) { throw new Error(/too-many-requests/.test(x.code || '') ? err(x) : 'Ese usuario ya existe. Si lo creaste antes y no aparece en la lista, vuelve a intentarlo con la misma contraseña que usaste esa vez; si no la recuerdas, usa otro nombre de usuario.'); }
+        const ya = await db.doc('usuarios/' + uid).get();
+        if (ya.exists) { await sa.signOut().catch(() => { }); throw new Error('Ese usuario ya existe y está en la lista de asesores.'); }
+      }
+      await sa.signOut().catch(() => { });
+      try { await db.doc('usuarios/' + uid).set({ usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null, creado: TS() }); }
+      catch (e) { throw new Error('La cuenta se creó, pero no se pudo guardar el perfil (' + err(e) + '). Pulsa otra vez «Crear asesor» con el mismo usuario y contraseña para terminar.'); }
     },
     actualizarUsuario: (uid, c) => db.doc('usuarios/' + uid).update(c).catch(e => { throw new Error(err(e)); }),
     marcaManual: d => db.collection('marcas').add({ uid: d.uid, tipo: d.tipo, ts: fb.firestore.Timestamp.fromMillis(d.ts), dia: d.dia, obs: d.obs, lat: null, lng: null, acc: null, gps: 'manual', manual: true, porAdmin: yo.uid }).catch(e => { throw new Error(err(e)); }),
