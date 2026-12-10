@@ -44,8 +44,8 @@ let tema = 'claro'; try { tema = localStorage.getItem(TEMA_K) || 'claro'; } catc
 const aplicarTema = t => { const r = document.documentElement; if (t === 'oscuro') r.dataset.theme = 'dark'; else if (t === 'auto') delete r.dataset.theme; else r.dataset.theme = 'light'; };
 aplicarTema(tema);
 let instalarEvt = null;
-window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalarEvt = e; });
-window.addEventListener('appinstalled', () => { instalarEvt = null; });
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalarEvt = e; setTimeout(() => bannerInstalar(), 1500); });
+window.addEventListener('appinstalled', () => { instalarEvt = null; $$('.banner-inst').forEach(b => b.remove()); toast('Listo: la app quedó instalada en tu pantalla de inicio.'); });
 const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const instalada = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const permisoUbicacion = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state; } catch (e) { return 'prompt'; } };
@@ -62,7 +62,10 @@ const PIE = '<footer class="pie">Universidad Católica de Cuenca · Registro de 
 let tt; const toast = (t, err) => { const e = $('#toast'); e.textContent = t; e.className = 'on' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => e.className = '', 4000); };
 const normCfg = c => ({ ...DEF, ...(c || {}), horario: { ...DEF.horario, ...((c || {}).horario || {}) } });
 const desvio = (m, cfg) => Math.round((m.ts - msDe(m.dia, cfg.horario[m.tipo])) / 6e4);
-const fuera = (m, cfg) => { const d = desvio(m, cfg); return d < -cfg.tolAntes || d > cfg.tolDespues; };
+const fueraHorario = (m, cfg) => { const d = desvio(m, cfg); return d < -cfg.tolAntes || d > cfg.tolDespues; };
+// Llegar antes de la entrada o salir después de la salida no se justifica (no hay horas extras).
+const exento = (m, cfg) => { const d = desvio(m, cfg); return (m.tipo === 'entrada' && d < 0) || (m.tipo === 'salida' && d > 0); };
+const fuera = (m, cfg) => fueraHorario(m, cfg) && !exento(m, cfg);
 const durTxt = n => { n = Math.abs(n); return n >= 60 ? Math.floor(n / 60) + ' h ' + pad(n % 60) + ' min' : n + ' min'; };
 const txtDesvio = d => d === 0 ? 'a la hora' : (d > 0 ? '+' : '−') + durTxt(d);
 const validas = ms => ms.filter(m => !m.anulada).sort((a, b) => a.ts - b.ts);
@@ -142,6 +145,13 @@ async function apiFirebase() {
     },
     actualizarUsuario: (uid, c) => db.doc('usuarios/' + uid).update(c).catch(e => { throw new Error(err(e)); }),
     marcaManual: d => db.collection('marcas').add({ uid: d.uid, tipo: d.tipo, ts: fb.firestore.Timestamp.fromMillis(d.ts), dia: d.dia, obs: d.obs, lat: null, lng: null, acc: null, gps: 'manual', manual: true, porAdmin: yo.uid }).catch(e => { throw new Error(err(e)); }),
+    async verificarAhora(uid, plazoMin) {
+      const vence = fb.firestore.Timestamp.fromMillis(Date.now() + plazoMin * 6e4);
+      let ref; try { ref = await db.collection('verificaciones').add({ uid, dia: diaDe(Date.now()), programada: TS(), enviada: TS(), vence, visible: true, estado: 'enviada', respondida: null, lat: null, lng: null, acc: null, gps: null, origen: 'manual', porAdmin: yo.uid }); } catch (e) { throw new Error(err(e)); }
+      if (!self.MENSAJERO_URL) return { ok: false, error: 'El envío de notificaciones no está configurado.' };
+      try { const token = await auth.currentUser.getIdToken(); const r = await fetch(self.MENSAJERO_URL, { method: 'POST', body: JSON.stringify({ token, id: ref.id }) }); return await r.json(); }
+      catch (e) { return { ok: false, error: 'No se pudo contactar al servicio de notificaciones.' }; }
+    },
     anular: (id, motivo) => db.doc('marcas/' + id).update({ anulada: true, motivoAnulacion: motivo, anuladaPor: yo.uid, anuladaEn: TS() }).catch(e => { throw new Error(err(e)); }),
     async cambiarClave(actual, nueva) {
       const u = auth.currentUser;
@@ -204,6 +214,7 @@ function apiDemo() {
     async marcar(d) { const now = Date.now(); S.marcas.push({ id: rid(), uid: yo.uid, ts: now, dia: diaDe(now), ...d }); save(); },
     async responder(id, p) { const v = S.verifs.find(x => x.id === id); if (!v || v.respondida || Date.now() > v.vence) throw new Error('El plazo de esta verificación ya venció.'); Object.assign(v, { respondida: Date.now(), estado: 'respondida' }, p); save(); },
     usuarios: cb => sub(() => cb(Object.entries(S.usuarios).map(([uid, x]) => ({ uid, ...x })))),
+    async verificarAhora(uid, plazoMin) { const now = Date.now(); S.verifs.push({ id: rid(), uid, dia: diaDe(now), programada: now, visible: true, estado: 'enviada', enviada: now, vence: now + plazoMin * 6e4, respondida: null, origen: 'manual' }); save(); return { ok: true, demo: true }; },
     tokens: cb => sub(() => cb(S.tokens || {})),
     async crearUsuario(d) {
       if (Object.values(S.usuarios).some(x => x.usuario === d.usuario.toLowerCase())) throw new Error('Ese usuario ya existe.');
@@ -254,7 +265,7 @@ function semilla() {
 
 // ---------- estado y arranque ----------
 let api, yo = null, cfg = normCfg(), quitar = [], reloj = null;
-const limpiar = () => { quitar.forEach(f => { try { f(); } catch (e) { } }); quitar = []; clearInterval(reloj); };
+const limpiar = () => { quitar.forEach(f => { try { f(); } catch (e) { } }); quitar = []; clearInterval(reloj); $$('.banner-inst, .recorrido').forEach(x => x.remove()); };
 const app = () => $('#app');
 
 (async () => {
@@ -310,8 +321,10 @@ async function abrirConfig() {
   const asesor = yo && yo.rol === 'asesor';
   const m = modal(`<div class="cab-modal">${ico(I.engrane, 26)}<h2>Configuración</h2></div>
     <fieldset><legend>Apariencia</legend>${[['claro', 'Claro (fondo blanco)'], ['oscuro', 'Oscuro'], ['auto', 'Automático, como mi dispositivo']].map(([v, t]) => `<label class="opc"><input type="radio" name="tema" value="${v}" ${tema === v ? 'checked' : ''}>${t}</label>`).join('')}</fieldset>
+    ${instalada() ? '' : '<button id="cfgInst">' + ico(I.cel, 18) + ' Instalar la app en este dispositivo</button>'}
     ${asesor ? '<fieldset><legend>Este dispositivo</legend><div id="cfgEstado" class="small mute">Revisando…</div></fieldset><button id="verTut">Ver el tutorial y activar permisos</button>' : ''}
     <div class="pie-modal"><span></span><button class="prim" data-cerrar>Listo</button></div>`);
+  if ($('#cfgInst', m)) $('#cfgInst', m).addEventListener('click', () => { cerrarModal(m); instalarApp(); });
   $$('input[name=tema]', m).forEach(i => i.addEventListener('change', () => { tema = i.value; try { localStorage.setItem(TEMA_K, tema); } catch (e) { } aplicarTema(tema); }));
   if (asesor) {
     $('#verTut', m).addEventListener('click', () => { cerrarModal(m); tutorial(0); });
@@ -320,49 +333,111 @@ async function abrirConfig() {
 }
 
 const TUT_K = () => 'asistencia_tutorial_' + (yo ? yo.uid : '');
+const PASOS_IOS = '<ol class="tut-lista"><li>Toca el botón <b>Compartir</b> de Safari (el cuadrado con la flecha hacia arriba).</li><li>Elige <b>«Agregar a pantalla de inicio»</b> y luego <b>Agregar</b>.</li><li>Cierra Safari y abre la app desde el <b>ícono nuevo</b>.</li></ol>';
+const PASOS_MENU = '<ol class="tut-lista"><li>Abre el menú <b>⋮</b> del navegador, arriba a la derecha.</li><li>Elige <b>«Instalar app»</b> o <b>«Agregar a la pantalla principal»</b>.</li><li>Confirma con <b>Instalar</b>.</li></ol>';
+
+// Abre la confirmación de instalación del propio navegador; si no la ofrece, muestra los pasos.
+async function instalarApp() {
+  if (instalarEvt) {
+    const ev = instalarEvt; instalarEvt = null;
+    try { ev.prompt(); const r = await ev.userChoice; $$('.banner-inst').forEach(b => b.remove()); if (r.outcome !== 'accepted') toast('No se instaló. Puedes hacerlo cuando quieras desde Configuración.', true); return r.outcome === 'accepted'; } catch (e) { }
+  }
+  modal(`<div class="cab-modal">${ico(I.cel, 26)}<h2>Instalar la app</h2></div>${instalada() ? '<p>Ya estás usando la app instalada.</p>' : esIOS ? '<p>En iPhone se instala desde Safari:</p>' + PASOS_IOS : PASOS_MENU}<div class="pie-modal"><span></span><button class="prim" data-cerrar>Entendido</button></div>`);
+  return false;
+}
+
+// Ventana de instalación que aparece sola, como en otras aplicaciones web.
+const INST_K = 'asistencia_instalar_no';
+function bannerInstalar() {
+  if (!yo || instalada() || $('.banner-inst') || $('.recorrido') || $('.modal')) return;
+  if (!instalarEvt && !esIOS) return;
+  let no = 0; try { no = +localStorage.getItem(INST_K) || 0; } catch (e) { }
+  if (Date.now() - no < 2 * 864e5) return;
+  const b = document.createElement('div'); b.className = 'banner-inst'; b.setAttribute('role', 'dialog'); b.setAttribute('aria-label', 'Instalar la aplicación');
+  b.innerHTML = `<img src="icono.svg" alt="" width="48" height="48"><div><b>Instala Asistencia de asesores</b><span>${esIOS ? 'Agrégala a tu pantalla de inicio para abrirla con un toque y recibir las verificaciones.' : 'Ábrela con un toque desde tu pantalla de inicio y recibe bien las verificaciones.'}</span></div><div class="acc"><button data-no>Ahora no</button><button class="prim" data-si>${esIOS ? 'Ver cómo' : 'Instalar'}</button></div>`;
+  document.body.appendChild(b);
+  $('[data-no]', b).addEventListener('click', () => { try { localStorage.setItem(INST_K, String(Date.now())); } catch (e) { } b.remove(); });
+  $('[data-si]', b).addEventListener('click', () => { b.remove(); instalarApp(); });
+}
+
+// Recorrido guiado sobre la pantalla real del asesor; al final deja listos los permisos.
 function tutorial(inicio) {
-  const pasos = ['como', 'instalar', 'ubicacion', 'avisos', 'listo'];
-  let i = typeof inicio === 'string' ? Math.max(0, pasos.indexOf(inicio)) : (inicio || 0);
-  const m = modal('<div id="tut"></div>'); m.classList.add('tut');
-  m.alCerrar = () => { try { localStorage.setItem(TUT_K(), '1'); } catch (e) { } if (refrescarAsesor) refrescarAsesor(); };
+  if ($('.recorrido')) return;
+  $$('.modal').forEach(x => x.remove()); $$('.banner-inst').forEach(x => x.remove());
+  const tm = $('[data-tab=marcar]'); if (tm && tm.getAttribute('aria-current') !== 'page') tm.click();
+  const h = cfg.horario;
+  const pasos = [
+    { id: 'hola', ic: I.reloj, t: 'Te mostramos la app', x: '<p>En un minuto recorremos tu pantalla: dónde ves la hora, cómo marcas y dónde aparecen las verificaciones. Al final dejamos tu celular listo.</p>' },
+    { id: 'reloj', sel: '.reloj', t: 'La hora oficial', x: '<p>Con esta hora se registran tus marcas. La pone el servidor, no tu celular.</p>' },
+    { id: 'linea', sel: '.linea', t: 'Tus cuatro marcas del día', x: `<p>Entrada <b>${esc(h.entrada)}</b>, salida a almuerzo <b>${esc(h.almuerzo)}</b>, regreso <b>${esc(h.regreso)}</b> y salida <b>${esc(h.salida)}</b>. Cuando marcas, aquí aparece la hora registrada.</p>` },
+    { id: 'boton', sel: '#bMarca', alt: '.cerrado', t: 'Marca con un toque', x: `<p>El botón muestra siempre la marca que te toca. Si marcas fuera de horario te pedirá el motivo.</p><p>Llegar antes de las ${esc(h.entrada)} o salir después de las ${esc(h.salida)} <b>no necesita justificación</b>.</p>` },
+    { id: 'verif', sel: '#verifBox .verif', alt: '.reloj', t: 'Verificación de presencia', x: `<p>Una vez al día, a una hora al azar, o cuando el administrador lo pida, te llega un aviso y la verificación aparece aquí con una cuenta regresiva.</p><p>Tienes <b>${esc(cfg.plazoMin)} minutos</b> para tocar «Estoy aquí».</p>` },
+    { id: 'historial', sel: '[data-tab=historial]', t: 'Mi historial', x: '<p>Aquí revisas tus marcas de días anteriores, con sus horas y observaciones.</p>' },
+    { id: 'config', sel: '#cfgBtn', t: 'Configuración', x: '<p>Cambia entre fondo blanco u oscuro, revisa los permisos de tu celular y repite este recorrido cuando quieras.</p>' },
+    { id: 'instalar' }, { id: 'ubicacion' }, { id: 'avisos' }, { id: 'listo' }];
+  let i = typeof inicio === 'string' ? Math.max(0, pasos.findIndex(p => p.id === inicio)) : (inicio || 0);
+  const r = document.createElement('div'); r.className = 'recorrido';
+  r.innerHTML = '<div class="foco"></div><div class="globo" role="dialog" aria-modal="true" aria-label="Recorrido por la app"></div>';
+  document.body.appendChild(r);
+  const foco = $('.foco', r), globo = $('.globo', r);
+  let objetivo = null;
+  const ubicar = () => {
+    const w = Math.min(360, innerWidth - 24); globo.style.width = w + 'px';
+    if (!objetivo || !objetivo.isConnected) { r.classList.add('centro'); globo.style.left = (innerWidth - w) / 2 + 'px'; globo.style.top = Math.max(12, (innerHeight - globo.offsetHeight) / 2) + 'px'; return; }
+    r.classList.remove('centro');
+    const b = objetivo.getBoundingClientRect(), m = 6, gh = globo.offsetHeight;
+    Object.assign(foco.style, { left: b.left - m + 'px', top: b.top - m + 'px', width: b.width + 2 * m + 'px', height: b.height + 2 * m + 'px' });
+    let top = b.bottom + 14;
+    if (top + gh > innerHeight - 12) top = b.top - gh - 14;
+    if (top < 12) top = Math.max(12, innerHeight - gh - 12);
+    globo.style.top = top + 'px';
+    globo.style.left = Math.min(Math.max(12, b.left + b.width / 2 - w / 2), innerWidth - w - 12) + 'px';
+  };
+  const tecla = e => { if (e.key === 'Escape') cerrar(); };
+  const cerrar = () => {
+    r.remove(); removeEventListener('resize', ubicar); removeEventListener('scroll', ubicar, true); document.removeEventListener('keydown', tecla);
+    try { localStorage.setItem(TUT_K(), '1'); } catch (e) { }
+    if (refrescarAsesor) refrescarAsesor();
+    setTimeout(bannerInstalar, 1500);
+  };
+  addEventListener('resize', ubicar); addEventListener('scroll', ubicar, true); document.addEventListener('keydown', tecla);
   const msg = (ok, t) => `<p class="${ok ? 'ok-linea' : 'mal-linea'}">${t}</p>`;
   const pintar = async () => {
-    const p = pasos[i], box = $('#tut', m); if (!box) return;
-    const h = cfg.horario; let cuerpo = '', icono = I.reloj, titulo = '';
-    if (p === 'como') {
-      titulo = 'Así funciona tu registro de asistencia';
-      cuerpo = `<ol class="tut-lista">
-        <li><b>Marca cuatro veces al día:</b> entrada ${esc(h.entrada)}, salida a almuerzo ${esc(h.almuerzo)}, regreso ${esc(h.regreso)} y salida ${esc(h.salida)}. Solo se activa el botón que corresponde.</li>
-        <li><b>Si marcas fuera de horario,</b> la app te pide escribir el motivo en una observación.</li>
-        <li><b>Verificación de presencia:</b> una vez al día, a una hora al azar, te llegará un aviso. Tienes ${esc(cfg.plazoMin)} minutos para tocar «Estoy aquí».</li>
-        <li><b>Tu ubicación</b> se registra solo cuando marcas y cuando respondes una verificación, nunca de forma continua. La hora la pone el servidor.</li></ol>
-        <p class="small mute">En los siguientes pasos dejamos la app lista en tu celular.</p>`;
-    } else if (p === 'instalar') {
+    const p = pasos[i];
+    objetivo = p.sel ? ($(p.sel) || (p.alt && $(p.alt)) || null) : null;
+    if (objetivo) objetivo.scrollIntoView({ block: 'center', inline: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    let titulo = p.t || '', cuerpo = p.x || '', icono = p.ic || null;
+    if (p.id === 'instalar') {
       icono = I.cel; titulo = 'Agrega la app a tu pantalla de inicio';
       if (instalada()) cuerpo = msg(true, 'Listo: estás usando la app instalada.');
-      else if (instalarEvt) cuerpo = '<p>Así la abres con un toque, como cualquier otra app, y recibes bien los avisos.</p><button class="prim grande" id="tInstalar">Agregar a la pantalla de inicio</button><p id="tInstMsg"></p>';
-      else if (esIOS) cuerpo = '<p>En iPhone este paso es <b>obligatorio</b> para recibir las verificaciones.</p><ol class="tut-lista"><li>Toca el botón <b>Compartir</b> de Safari (el cuadrado con la flecha hacia arriba).</li><li>Elige <b>«Agregar a pantalla de inicio»</b> y luego <b>Agregar</b>.</li><li>Cierra Safari y abre la app desde el <b>ícono nuevo</b>; ahí terminarás de activar las notificaciones.</li></ol>';
-      else cuerpo = '<p>Así la abres con un toque y recibes bien los avisos.</p><ol class="tut-lista"><li>Toca el menú <b>⋮</b> de Chrome, arriba a la derecha.</li><li>Elige <b>«Instalar app»</b> o <b>«Agregar a la pantalla principal»</b>.</li><li>Confirma con <b>Instalar</b>.</li></ol>';
-    } else if (p === 'ubicacion') {
+      else if (instalarEvt) cuerpo = '<p>Así la abres con un toque, como cualquier otra app, y recibes bien los avisos.</p><button class="prim grande" id="tInstalar">Instalar la app</button><p id="tInstMsg"></p>';
+      else if (esIOS) cuerpo = '<p>En iPhone este paso es <b>obligatorio</b> para recibir las verificaciones.</p>' + PASOS_IOS;
+      else cuerpo = '<p>Así la abres con un toque y recibes bien los avisos.</p>' + PASOS_MENU;
+    } else if (p.id === 'ubicacion') {
       icono = I.pin; titulo = 'Permite tu ubicación';
       const st = await permisoUbicacion();
-      cuerpo = '<p>La app guarda tu ubicación únicamente al marcar y al responder una verificación.</p>' + (st === 'granted' ? msg(true, 'Ubicación permitida.') : st === 'denied' ? msg(false, 'La ubicación está bloqueada. Actívala en los ajustes del navegador para este sitio: candado junto a la dirección → Permisos → Ubicación → Permitir.') : '<button class="prim grande" id="tUbic">Permitir ubicación</button>');
-    } else if (p === 'avisos') {
+      cuerpo = '<p>La app guarda tu ubicación únicamente al marcar y al responder una verificación, nunca de forma continua.</p>' + (st === 'granted' ? msg(true, 'Ubicación permitida.') : st === 'denied' ? msg(false, 'La ubicación está bloqueada. Actívala en los ajustes del navegador para este sitio: candado junto a la dirección → Permisos → Ubicación → Permitir.') : '<button class="prim grande" id="tUbic">Permitir ubicación</button>');
+    } else if (p.id === 'avisos') {
       icono = I.campana; titulo = 'Activa las notificaciones';
       const st = api.estadoAvisos();
-      cuerpo = '<p>Por aquí te llegarán las verificaciones de presencia. Si no las activas, no te enterarás y quedarán «Sin respuesta».</p>' + (st === 'granted' ? msg(true, 'Notificaciones activas.') : st === 'demo' ? '<p class="small mute">En la vista previa no se envían notificaciones.</p>' : st === 'instalar' ? msg(false, 'En iPhone primero agrega la app a la pantalla de inicio (paso anterior) y ábrela desde el ícono nuevo. Al entrar, este tutorial te mostrará el botón para activarlas.') : st === 'denied' ? msg(false, 'Las notificaciones están bloqueadas. Actívalas en los ajustes del navegador para este sitio: candado junto a la dirección → Permisos → Notificaciones → Permitir.') : st === 'no' ? msg(false, 'Este navegador no puede recibir avisos. Abre la app en Google Chrome (Android) o instálala desde Safari (iPhone).') : '<button class="prim grande" id="tAvisos">Activar notificaciones</button>');
-    } else {
+      cuerpo = '<p>Por aquí te llegarán las verificaciones de presencia. Si no las activas, no te enterarás y quedarán «Sin respuesta».</p>' + (st === 'granted' ? msg(true, 'Notificaciones activas.') : st === 'demo' ? '<p class="small mute">En la vista previa no se envían notificaciones.</p>' : st === 'instalar' ? msg(false, 'En iPhone primero agrega la app a la pantalla de inicio (paso anterior) y ábrela desde el ícono nuevo. Al entrar, la app te mostrará el botón para activarlas.') : st === 'denied' ? msg(false, 'Las notificaciones están bloqueadas. Actívalas en los ajustes del navegador para este sitio: candado junto a la dirección → Permisos → Notificaciones → Permitir.') : st === 'no' ? msg(false, 'Este navegador no puede recibir avisos. Abre la app en Google Chrome (Android) o instálala desde Safari (iPhone).') : '<button class="prim grande" id="tAvisos">Activar notificaciones</button>');
+    } else if (p.id === 'listo') {
       icono = I.check; titulo = '¡Todo listo!';
-      cuerpo = filasEstado(await estadosPermisos()) + '<p class="small mute">Puedes volver a ver este tutorial cuando quieras desde <b>Configuración</b>.</p>';
+      cuerpo = filasEstado(await estadosPermisos()) + '<p class="small mute">Puedes repetir este recorrido cuando quieras desde <b>Configuración</b>.</p>';
     }
-    box.innerHTML = `<div class="tut-ico">${ico(icono, 30)}</div><p class="small mute">Paso ${i + 1} de ${pasos.length}</p><h2>${titulo}</h2>${cuerpo}
+    if (pasos[i] !== p) return;
+    globo.innerHTML = `<button class="cerrar-x" id="tX" aria-label="Salir del recorrido">×</button>${icono ? `<div class="tut-ico">${ico(icono, 26)}</div>` : ''}<p class="small mute">Paso ${i + 1} de ${pasos.length}</p><h2>${titulo}</h2>${cuerpo}
       <div class="puntos">${pasos.map((_, k) => `<span class="${k === i ? 'on' : ''}"></span>`).join('')}</div>
-      <div class="pie-modal">${i > 0 ? '<button id="tAtras">Atrás</button>' : '<button data-cerrar>Omitir</button>'}<button class="prim" id="tSig">${i === pasos.length - 1 ? 'Empezar' : 'Siguiente'}</button></div>`;
-    $('#tSig', m).addEventListener('click', () => { if (i === pasos.length - 1) cerrarModal(m); else { i++; pintar(); } });
-    if ($('#tAtras', m)) $('#tAtras', m).addEventListener('click', () => { i--; pintar(); });
-    if ($('#tInstalar', m)) $('#tInstalar', m).addEventListener('click', async () => { try { instalarEvt.prompt(); const r = await instalarEvt.userChoice; instalarEvt = null; $('#tInstMsg', m).outerHTML = msg(r.outcome === 'accepted', r.outcome === 'accepted' ? 'App agregada a tu pantalla de inicio.' : 'No se instaló. Puedes hacerlo luego desde el menú de Chrome.'); } catch (e) { toast('No se pudo abrir la instalación.', true); } });
-    if ($('#tUbic', m)) $('#tUbic', m).addEventListener('click', async e => { e.target.disabled = true; e.target.textContent = 'Esperando tu permiso…'; const r = await ubicacion(); if (r.gps === 'ok') { toast('Ubicación permitida.'); i++; } else toast(r.gps === 'denegado' ? 'Bloqueaste la ubicación; actívala en los ajustes del navegador.' : 'No se pudo obtener la ubicación. Revisa que el GPS esté encendido.', true); pintar(); });
-    if ($('#tAvisos', m)) $('#tAvisos', m).addEventListener('click', async e => { e.target.disabled = true; e.target.textContent = 'Esperando tu permiso…'; try { await api.activarAvisos(true); toast('Notificaciones activadas.'); i++; } catch (x) { toast(x.message, true); } pintar(); });
+      <div class="pie-modal">${i > 0 ? '<button id="tAtras">Atrás</button>' : '<button id="tOmitir">Omitir</button>'}<button class="prim" id="tSig">${i === pasos.length - 1 ? 'Empezar' : 'Siguiente'}</button></div>`;
+    ubicar(); setTimeout(ubicar, 350); setTimeout(ubicar, 750);
+    $('#tSig', globo).focus({ preventScroll: true });
+    $('#tSig', globo).addEventListener('click', () => { if (i === pasos.length - 1) cerrar(); else { i++; pintar(); } });
+    $('#tX', globo).addEventListener('click', cerrar);
+    if ($('#tOmitir', globo)) $('#tOmitir', globo).addEventListener('click', cerrar);
+    if ($('#tAtras', globo)) $('#tAtras', globo).addEventListener('click', () => { i--; pintar(); });
+    if ($('#tInstalar', globo)) $('#tInstalar', globo).addEventListener('click', async () => { const ok = await instalarApp(); if (ok) { i++; } pintar(); });
+    if ($('#tUbic', globo)) $('#tUbic', globo).addEventListener('click', async e => { e.target.disabled = true; e.target.textContent = 'Esperando tu permiso…'; const q = await ubicacion(); if (q.gps === 'ok') { toast('Ubicación permitida.'); i++; } else toast(q.gps === 'denegado' ? 'Bloqueaste la ubicación; actívala en los ajustes del navegador.' : 'No se pudo obtener la ubicación. Revisa que el GPS esté encendido.', true); pintar(); });
+    if ($('#tAvisos', globo)) $('#tAvisos', globo).addEventListener('click', async e => { e.target.disabled = true; e.target.textContent = 'Esperando tu permiso…'; try { await api.activarAvisos(true); toast('Notificaciones activadas.'); i++; } catch (x) { toast(x.message, true); } pintar(); });
   };
   pintar();
 }
@@ -378,7 +453,7 @@ function vistaAsesor() {
   if (api.estadoAvisos() === 'granted') api.activarAvisos(false).catch(() => { });
   refrescarAsesor = () => { if (tab === 'marcar') pintarMarcar(); };
   if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('firebase-messaging-sw.js').catch(() => { });
-  setTimeout(() => { let visto = null; try { visto = localStorage.getItem(TUT_K()); } catch (e) { } if ($('.modal')) return; if (!visto) tutorial(0); else if (instalada() && api.estadoAvisos() === 'default') tutorial('avisos'); }, 700);
+  setTimeout(() => { let visto = null; try { visto = localStorage.getItem(TUT_K()); } catch (e) { } if ($('.modal') || $('.recorrido')) return; if (!visto) tutorial(0); else if (instalada() && api.estadoAvisos() === 'default') tutorial('avisos'); else bannerInstalar(); }, 900);
   activarTabs(t => { tab = t; if (subVista) { subVista(); subVista = null; } t === 'marcar' ? pintarMarcar(true) : t === 'historial' ? pintarHistorial() : pintarClave(); });
   $('[data-tab=marcar]').setAttribute('aria-current', 'page');
 
@@ -423,9 +498,9 @@ function vistaAsesor() {
       : '<div class="aviso"><b>Activa las notificaciones</b>Las necesitas para recibir las verificaciones de presencia durante el día.<button class="prim" id="activar">Activar notificaciones</button></div>';
     v.innerHTML = `<section class="reloj"><div class="hora num" id="hora"></div><div class="fecha">${(() => { const p = ecP(Date.now()); return DIAS[p.wd] + ' ' + p.d + ' de ' + MESES[p.m - 1]; })()}${lab ? '' : ' · día no laborable'}</div></section>
       <ol class="linea">${TIPOS.map(t => { const m = val.find(x => x.tipo === t); const d = m ? desvio(m, cfg) : 0;
-        return `<li class="${m ? 'hecha' : ''}${t === sig ? ' sig' : ''}"><span class="prog">${esc(cfg.horario[t])}</span><span><b>${NOMBRE[t]}</b>${m ? `<span class="obs">${fuera(m, cfg) ? `<span class="tag a">${txtDesvio(d)}</span>` : ''}${m.manual ? '<span class="tag">registrada por el administrador</span>' : ''}${m.gps !== 'ok' && !m.manual ? '<span class="tag w">sin GPS</span>' : ''}${esc(m.obs || '')}</span>` : ''}</span><span class="real">${m ? hora(m.ts) : ''}</span></li>`; }).join('')}</ol>
+        return `<li class="${m ? 'hecha' : ''}${t === sig ? ' sig' : ''}"><span class="prog">${esc(cfg.horario[t])}</span><span><b>${NOMBRE[t]}</b>${m ? `<span class="obs">${fuera(m, cfg) ? `<span class="tag a">${txtDesvio(d)}</span>` : fueraHorario(m, cfg) ? `<span class="tag">${txtDesvio(d)}</span>` : ''}${m.manual ? '<span class="tag">registrada por el administrador</span>' : ''}${m.gps !== 'ok' && !m.manual ? '<span class="tag w">sin GPS</span>' : ''}${esc(m.obs || '')}</span>` : ''}</span><span class="real">${m ? hora(m.ts) : ''}</span></li>`; }).join('')}</ol>
       ${sig ? `<form class="accion" id="fMarca"><button class="prim grande" id="bMarca">Marcar ${NOMBRE[sig].toLowerCase()}</button>
-        <div id="obsBox" hidden><div class="alerta" id="obsTxt"></div><label>Observación (obligatoria)<textarea id="obs" maxlength="300" placeholder="Explica por qué marcas a esta hora"></textarea></label></div></form>`
+        <div id="obsBox" hidden><div class="alerta" id="obsTxt"></div><label><span id="obsLbl">Observación (obligatoria)</span><textarea id="obs" maxlength="300" placeholder="Explica por qué marcas a esta hora"></textarea></label></div></form>`
         : '<div class="cerrado">Jornada completa. Ya registraste tus cuatro marcas de hoy.</div>'}
       ${aviso}<p class="nota">La app registra tu ubicación solo cuando marcas y cuando respondes una verificación de presencia. La hora la pone el servidor.</p>`;
     if ($('#obs')) $('#obs').value = conserva;
@@ -447,9 +522,13 @@ function vistaAsesor() {
     if (!t) return false; if (!laborable(hoy, cfg)) return true;
     return fuera({ tipo: t, dia: hoy, ts: Date.now() }, cfg);
   }
+  function opcionalObs(t) { return !!t && laborable(hoy, cfg) && !necesitaObs(t) && fueraHorario({ tipo: t, dia: hoy, ts: Date.now() }, cfg); }
   function revisarObs() {
-    const box = $('#obsBox'); if (!box) return; const t = siguiente(marcas), req = necesitaObs(t);
-    box.hidden = !req; $('#obs').required = req;
+    const box = $('#obsBox'); if (!box) return; const t = siguiente(marcas), req = necesitaObs(t), opc = !req && opcionalObs(t);
+    box.hidden = !req && !opc; $('#obs').required = req;
+    $('#obsLbl').textContent = req ? 'Observación (obligatoria)' : 'Observación (opcional)';
+    $('#obsTxt').className = req ? 'alerta' : 'aviso-suave';
+    if (opc) { const d = Math.round((Date.now() - msDe(hoy, cfg.horario[t])) / 6e4); $('#obsTxt').textContent = `Estás marcando tu ${NOMBRE[t].toLowerCase()} ${durTxt(d)} ${d < 0 ? 'antes' : 'después'} de las ${cfg.horario[t]}. No necesitas justificarlo; si quieres, deja una nota.`; }
     if (req) $('#obsTxt').textContent = !laborable(hoy, cfg) ? 'Hoy no es un día laborable. Indica el motivo de la marca.' : (d => `Tu hora de ${NOMBRE[t].toLowerCase()} es ${cfg.horario[t]} y estás marcando ${durTxt(d)} ${d < 0 ? 'antes' : 'después'}. Indica el motivo.`)(Math.round((Date.now() - msDe(hoy, cfg.horario[t])) / 6e4));
   }
 
@@ -461,7 +540,7 @@ function vistaAsesor() {
       subVista = api.marcasDe(yo.uid, de, aa, l => {
         const g = {}; validas(l).forEach(m => (g[m.dia] = g[m.dia] || []).push(m));
         const ds = Object.keys(g).map(Number).sort((x, y) => y - x);
-        $('#hLista').innerHTML = ds.length ? ds.map(d => `<div class="dia"><h3>${DIAS[wdDe(d)]} ${fechaCorta(d)}</h3>${g[d].map(m => `<div class="fila"><span>${NOMBRE[m.tipo]}${m.obs ? `<span class="obs mute small" style="display:block">${esc(m.obs)}</span>` : ''}</span><span class="n">${fuera(m, cfg) ? `<span class="tag a">${txtDesvio(desvio(m, cfg))}</span>` : ''}<b>${hora(m.ts)}</b></span></div>`).join('')}</div>`).join('') : '<p class="vacio">No hay marcas en estas fechas.</p>';
+        $('#hLista').innerHTML = ds.length ? ds.map(d => `<div class="dia"><h3>${DIAS[wdDe(d)]} ${fechaCorta(d)}</h3>${g[d].map(m => `<div class="fila"><span>${NOMBRE[m.tipo]}${m.obs ? `<span class="obs mute small" style="display:block">${esc(m.obs)}</span>` : ''}</span><span class="n">${fuera(m, cfg) ? `<span class="tag a">${txtDesvio(desvio(m, cfg))}</span>` : fueraHorario(m, cfg) ? `<span class="tag">${txtDesvio(desvio(m, cfg))}</span>` : ''}<b>${hora(m.ts)}</b></span></div>`).join('')}</div>`).join('') : '<p class="vacio">No hay marcas en estas fechas.</p>';
       });
     };
     $('#hDe').addEventListener('change', cargar); $('#hA').addEventListener('change', cargar); cargar();
@@ -517,7 +596,7 @@ function vistaAdmin() {
   const celdaMarca = m => {
     if (!m) return '<span class="mute">—</span>';
     const f = fuera(m, cfg);
-    return `<span class="celda"><b>${hora(m.ts)}</b>${f ? ` <span class="tag ${m.obs ? 'a' : 'w'}">${txtDesvio(desvio(m, cfg))}${m.obs ? '' : ' · sin observación'}</span>` : ''}${m.gps !== 'ok' && !m.manual ? ' <span class="tag w">sin GPS</span>' : ''}${m.manual ? ' <span class="tag">manual</span>' : ''}${m.obs ? `<span class="obs">${esc(m.obs)}</span>` : ''}</span>`;
+    return `<span class="celda"><b>${hora(m.ts)}</b>${f ? ` <span class="tag ${m.obs ? 'a' : 'w'}">${txtDesvio(desvio(m, cfg))}${m.obs ? '' : ' · sin observación'}</span>` : fueraHorario(m, cfg) ? ` <span class="tag">${txtDesvio(desvio(m, cfg))}</span>` : ''}${m.gps !== 'ok' && !m.manual ? ' <span class="tag w">sin GPS</span>' : ''}${m.manual ? ' <span class="tag">manual</span>' : ''}${m.obs ? `<span class="obs">${esc(m.obs)}</span>` : ''}</span>`;
   };
   const rango = (a, b, cb) => { cortarR(); let M = [], V = []; subR.push(api.marcasRango(a, b, l => { M = l; cb(M, V); })); subR.push(api.verifsRango(a, b, l => { V = l; cb(M, V); })); };
 
@@ -537,14 +616,30 @@ function vistaAdmin() {
     const enZona = est.filter(o => o.e.t === 'En zona' || o.e.t === 'Respondió').length, alertas = est.filter(o => o.e.alerta).length;
     const lab = laborable(hoy, cfg);
     if (!$('#tHoy')) v.innerHTML = `<div class="cab"><h2 id="tit"></h2><span class="mute small" id="sub"></span></div><div class="kpis" id="k"></div><div class="dos"><div class="scroll"><table class="stack"><thead><tr><th>Asesor</th><th>Entrada</th><th>Almuerzo</th><th>Regreso</th><th>Salida</th><th>Verificación</th></tr></thead><tbody id="tHoy"></tbody></table></div><div class="mapa" id="mapa"></div></div>`;
+    if (!$('#tHoy').dataset.listo) { $('#tHoy').dataset.listo = '1'; $('#tHoy').addEventListener('click', e => { const b = e.target.closest('[data-verificar]'); if (b) verificarAhora(b.dataset.verificar); }); }
     const p = ecP(now); $('#tit').textContent = DIAS[p.wd] + ' ' + p.d + ' de ' + MESES[p.m - 1];
     $('#sub').textContent = lab ? `Horario ${cfg.horario.entrada} · ${cfg.horario.almuerzo} · ${cfg.horario.regreso} · ${cfg.horario.salida}` : 'Hoy no es día laborable';
     $('#k').innerHTML = [[A.length, 'asesores activos'], [ent.length, 'marcaron entrada'], [tarde.length, 'llegaron tarde', tarde.length], [A.length - ent.length, 'sin marcar entrada', lab && now > msDe(hoy, cfg.horario.entrada) + cfg.tolDespues * 6e4 && A.length - ent.length], [enZona, 'verificaciones confirmadas'], [alertas, 'verificaciones con alerta', alertas]]
       .map(([n, t, w]) => `<div><div class="num${w ? ' w' : ''}">${n}</div><p>${t}</p></div>`).join('');
     $('#tHoy').innerHTML = A.length ? A.map(u => { const ms = porU(u.uid), vs = est.filter(o => o.x.uid === u.uid);
-      return `<tr><td>${punto(u.uid)}<b>${esc(u.nombre)}</b><span class="small mute" style="display:block">${esc((u.lugar && u.lugar.nombre) || 'Sin lugar asignado')}</span></td>${TIPOS.map(t => `<td>${celdaMarca(ms.find(m => m.tipo === t))}</td>`).join('')}<td>${vs.length ? vs.map(o => `<span class="tag ${o.e.c}">${o.e.t}${o.e.dist != null ? ' · ' + metros(o.e.dist) : ''}</span>${o.x.respondida ? `<span class="small mute" style="display:block">${hora(o.x.respondida)}</span>` : o.x.enviada ? `<span class="small mute" style="display:block">enviada ${hora(o.x.enviada)}</span>` : ''}`).join('') : '<span class="mute">—</span>'}</td></tr>`; }).join('')
+      return `<tr><td>${punto(u.uid)}<b>${esc(u.nombre)}</b><span class="small mute" style="display:block">${esc((u.lugar && u.lugar.nombre) || 'Sin lugar asignado')}</span></td>${TIPOS.map(t => `<td>${celdaMarca(ms.find(m => m.tipo === t))}</td>`).join('')}<td>${vs.length ? vs.map(o => `<span class="tag ${o.e.c}">${o.e.t}${o.e.dist != null ? ' · ' + metros(o.e.dist) : ''}</span>${o.x.respondida ? `<span class="small mute" style="display:block">${hora(o.x.respondida)}</span>` : o.x.enviada ? `<span class="small mute" style="display:block">enviada ${hora(o.x.enviada)}</span>` : ''}`).join('') : '<span class="mute">—</span>'}${vs.some(o => o.x.estado === 'enviada' && !o.x.respondida && o.x.vence > now) ? '' : `<button class="mini" data-verificar="${esc(u.uid)}">Verificar ahora</button>`}</td></tr>`; }).join('')
       : '<tr><td colspan="6" class="vacio">Aún no hay asesores. Créalos en la pestaña Asesores.</td></tr>';
     pintarMapa(mHoy.filter(m => !m.anulada), vHoy);
+  }
+
+  function verificarAhora(uid) {
+    const n = nom(uid);
+    const m = modal(`<div class="cab-modal">${ico(I.pin, 26)}<h2>Verificar ahora</h2></div><p>Se enviará una verificación de presencia a <b>${esc(n)}</b>. Tendrá <b>${esc(cfg.plazoMin)} minutos</b> para tocar «Estoy aquí» y se guardará su ubicación.</p><div class="pie-modal"><button data-cerrar>Cancelar</button><button class="prim" id="vSi">Enviar verificación</button></div>`);
+    $('#vSi', m).addEventListener('click', async e => {
+      e.target.disabled = true; e.target.textContent = 'Enviando…';
+      try {
+        const r = await api.verificarAhora(uid, cfg.plazoMin); cerrarModal(m);
+        if (r.demo) toast('Verificación enviada a ' + n + '. En la vista previa no se envían notificaciones.');
+        else if (r.ok && r.enviados > 0) toast('Verificación enviada a ' + n + '. La notificación llegó a su celular.');
+        else if (r.ok) toast('Verificación creada, pero ' + n + ' no tiene notificaciones activas: la verá cuando abra la app.', true);
+        else toast('Verificación creada, pero no se pudo avisar por notificación. ' + (r.error || ''), true);
+      } catch (x) { toast(x.message, true); e.target.disabled = false; e.target.textContent = 'Enviar verificación'; }
+    });
   }
 
   async function pintarMapa(ms, vs) {
@@ -625,7 +720,7 @@ function vistaAdmin() {
     const render = () => {
       const u = $('#fU').value, s = $('#fS').value;
       filas = V.filter(x => (!u || x.uid === u)).map(x => ({ x, e: estadoV(x) })).filter(o => !s || o.e.alerta).sort((p, q) => (q.x.enviada || q.x.programada) - (p.x.enviada || p.x.programada));
-      $('#tb').innerHTML = filas.length ? filas.map(({ x, e }) => `<tr><td>${fechaCorta(x.dia)}</td><td>${esc(nom(x.uid))}</td><td class="n">${x.enviada ? hora(x.enviada) : `<span class="mute">${e.t === 'Programada' ? 'pendiente' : '—'}</span>`}</td><td class="n">${hora(x.respondida)}</td><td class="n">${x.respondida && x.enviada ? Math.round((x.respondida - x.enviada) / 6e4) + ' min' : '—'}</td><td><span class="tag ${e.c}">${e.t}</span>${e.d ? `<span class="small mute" style="display:block">${esc(e.d)}</span>` : ''}</td><td>${x.lat != null ? `<a href="${mapsUrl(x.lat, x.lng)}" target="_blank" rel="noopener">${e.dist != null ? metros(e.dist) + ' del lugar' : 'Ver en mapa'}</a>${x.acc ? `<span class="small mute" style="display:block">precisión ±${x.acc} m</span>` : ''}` : ''}</td></tr>`).join('')
+      $('#tb').innerHTML = filas.length ? filas.map(({ x, e }) => `<tr><td>${fechaCorta(x.dia)}</td><td>${esc(nom(x.uid))}</td><td class="n">${x.enviada ? hora(x.enviada) : `<span class="mute">${e.t === 'Programada' ? 'pendiente' : '—'}</span>`}</td><td class="n">${hora(x.respondida)}</td><td class="n">${x.respondida && x.enviada ? Math.round((x.respondida - x.enviada) / 6e4) + ' min' : '—'}</td><td><span class="tag ${e.c}">${e.t}</span>${x.origen === 'manual' ? '<span class="tag">a pedido</span>' : ''}${e.d ? `<span class="small mute" style="display:block">${esc(e.d)}</span>` : ''}</td><td>${x.lat != null ? `<a href="${mapsUrl(x.lat, x.lng)}" target="_blank" rel="noopener">${e.dist != null ? metros(e.dist) + ' del lugar' : 'Ver en mapa'}</a>${x.acc ? `<span class="small mute" style="display:block">precisión ±${x.acc} m</span>` : ''}` : ''}</td></tr>`).join('')
         : '<tr><td colspan="7" class="vacio">No hay verificaciones con estos filtros.</td></tr>';
     };
     const cargar = () => { const de = diaIso($('#fDe').value), aa = diaIso($('#fA').value); if (de && aa) rango(de, aa, (m, vv) => { V = vv; render(); }); };
