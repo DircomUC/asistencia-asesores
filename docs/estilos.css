@@ -105,3 +105,24 @@ summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:
 #toast.on{opacity:1}#toast.err{background:var(--warn);color:#fff}
 
 @media(max-width:520px){.barra .logo{height:34px}.barra .quien{padding-left:12px}.barra .quien b{font-size:14px}.login .logo{height:52px}}
+
+/* Configuración y tutorial */
+.btn-cfg{display:inline-flex;align-items:center;gap:6px}
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.55);display:grid;place-items:center;padding:16px;z-index:60;animation:aparece .18s ease-out}
+.modal .caja{background:var(--bg);color:var(--ink);border-radius:14px;width:min(520px,100%);max-height:calc(100dvh - 32px);overflow:auto;padding:22px;display:grid;gap:14px;border-top:5px solid var(--rojo);box-shadow:0 20px 60px rgba(0,0,0,.35)}
+.modal h2{font-size:22px}.modal p{margin:0}
+.cab-modal{display:flex;align-items:center;gap:10px;color:var(--rojo)}.cab-modal h2{color:var(--ink)}
+fieldset{border:0;padding:0;margin:0;display:grid;gap:8px}legend{font-weight:600;margin-bottom:6px;font-size:15px}
+.opc{display:flex;flex-direction:row;gap:10px;align-items:center;min-height:48px;border:1px solid var(--line);border-radius:8px;padding:0 14px;font-size:15px;cursor:pointer}
+.opc:has(input:checked){border-color:var(--rojo);box-shadow:inset 3px 0 var(--rojo)}
+.opc input{width:auto;min-height:0;accent-color:var(--rojo)}
+.estado-fila{display:flex;gap:10px;align-items:center;padding:8px 0;font-size:15px;color:var(--ink)}
+.estado-fila.ok svg{color:var(--ok)}.estado-fila.pend svg{color:var(--amber)}
+.tut-ico{width:60px;height:60px;border-radius:50%;background:var(--tealbg);color:var(--rojo);display:grid;place-items:center}
+.tut-lista{margin:0;padding-left:20px;display:grid;gap:10px;font-size:15px}
+.puntos{display:flex;gap:6px;justify-content:center;padding-top:4px}.puntos span{width:8px;height:8px;border-radius:4px;background:var(--line);transition:width .2s}.puntos span.on{background:var(--rojo);width:22px}
+.ok-linea{color:var(--ok);font-weight:600}.mal-linea{color:var(--warn);font-weight:500}
+.pie-modal{display:flex;gap:10px;justify-content:space-between;align-items:center}
+.modal .grande{min-height:56px;font-size:17px}
+@keyframes aparece{from{opacity:0}}
+@media(max-width:520px){.btn-cfg span{display:none}}
