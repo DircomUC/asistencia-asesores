@@ -131,7 +131,7 @@ async function apiFirebase() {
     verifsRango: (a, b, cb) => escuchar(db.collection('verificaciones').where('dia', '>=', a).where('dia', '<=', b), cb),
     marcar: d => db.collection('marcas').add({ uid: yo.uid, tipo: d.tipo, ts: TS(), dia: diaDe(Date.now()), obs: d.obs || '', lat: d.lat, lng: d.lng, acc: d.acc, gps: d.gps }).then(() => {}, e => { throw new Error(/permission/.test(e.code || '') ? 'No se pudo guardar. Revisa que la fecha y hora de tu celular sean correctas.' : err(e)); }),
     responder: (id, p) => db.doc('verificaciones/' + id).update({ respondida: TS(), estado: 'respondida', lat: p.lat, lng: p.lng, acc: p.acc, gps: p.gps }).catch(e => { throw new Error(/permission/.test(e.code || '') ? 'El plazo de esta verificación ya venció.' : err(e)); }),
-    usuarios: cb => escuchar(db.collection('usuarios'), cb),
+    usuarios: cb => escuchar(db.collection('usuarios'), l => cb(l.map(u => ({ ...u, uid: u.id })))),
     tokens: cb => db.collection('tokens').onSnapshot(s => cb(Object.fromEntries(s.docs.map(d => [d.id, (d.data().lista || []).length]))), () => cb({})),
     async crearUsuario(d) {
       if (String(d.clave).length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
@@ -485,9 +485,13 @@ function vistaAsesor() {
 function vistaAdmin() {
   document.body.className = 'admin';
   app().innerHTML = barra('Administrador', [['hoy', 'Hoy'], ['marcas', 'Marcaciones'], ['verifs', 'Verificaciones'], ['resumen', 'Resumen mensual'], ['asesores', 'Asesores'], ['ajustes', 'Ajustes']]) + '<div class="cuerpo" id="vista"></div>' + PIE;
-  let hoy = diaDe(Date.now()), us = [], toks = {}, mHoy = [], vHoy = [], tab = 'hoy', subR = [], mapa = null, capa = null;
+  let hoy = diaDe(Date.now()), us = [], toks = {}, mHoy = [], vHoy = [], tab = 'hoy', subR = [], mapa = null, capa = null, leyenda = null;
   const asesores = () => us.filter(u => u.rol === 'asesor').sort((a, b) => a.nombre.localeCompare(b.nombre));
   const nom = uid => (us.find(u => u.uid === uid) || {}).nombre || 'Usuario eliminado';
+  const PALETA = ['#1f6feb', '#f28e2b', '#2ca02c', '#8e44ad', '#8c564b', '#e377c2', '#17becf', '#b5a300', '#0b2e6b', '#00a884', '#f1c40f', '#6b6b6b', '#7cb342', '#ff9da7', '#111111'];
+  const creadoMs = u => (u.creado && u.creado.toMillis ? u.creado.toMillis() : +u.creado) || 0;
+  const colorDe = uid => { const l = us.filter(u => u.rol === 'asesor').sort((a, b) => creadoMs(a) - creadoMs(b) || a.nombre.localeCompare(b.nombre)); const i = l.findIndex(u => u.uid === uid); return i < 0 ? '#999999' : PALETA[i % PALETA.length]; };
+  const punto = uid => `<i class="punto" style="background:${colorDe(uid)}" aria-hidden="true"></i>`;
   const lugarDe = uid => (us.find(u => u.uid === uid) || {}).lugar;
   const cortarR = () => { subR.forEach(f => f()); subR = []; };
   quitar.push(cortarR);
@@ -538,7 +542,7 @@ function vistaAdmin() {
     $('#k').innerHTML = [[A.length, 'asesores activos'], [ent.length, 'marcaron entrada'], [tarde.length, 'llegaron tarde', tarde.length], [A.length - ent.length, 'sin marcar entrada', lab && now > msDe(hoy, cfg.horario.entrada) + cfg.tolDespues * 6e4 && A.length - ent.length], [enZona, 'verificaciones confirmadas'], [alertas, 'verificaciones con alerta', alertas]]
       .map(([n, t, w]) => `<div><div class="num${w ? ' w' : ''}">${n}</div><p>${t}</p></div>`).join('');
     $('#tHoy').innerHTML = A.length ? A.map(u => { const ms = porU(u.uid), vs = est.filter(o => o.x.uid === u.uid);
-      return `<tr><td><b>${esc(u.nombre)}</b><span class="small mute" style="display:block">${esc((u.lugar && u.lugar.nombre) || 'Sin lugar asignado')}</span></td>${TIPOS.map(t => `<td>${celdaMarca(ms.find(m => m.tipo === t))}</td>`).join('')}<td>${vs.length ? vs.map(o => `<span class="tag ${o.e.c}">${o.e.t}${o.e.dist != null ? ' · ' + metros(o.e.dist) : ''}</span>${o.x.respondida ? `<span class="small mute" style="display:block">${hora(o.x.respondida)}</span>` : o.x.enviada ? `<span class="small mute" style="display:block">enviada ${hora(o.x.enviada)}</span>` : ''}`).join('') : '<span class="mute">—</span>'}</td></tr>`; }).join('')
+      return `<tr><td>${punto(u.uid)}<b>${esc(u.nombre)}</b><span class="small mute" style="display:block">${esc((u.lugar && u.lugar.nombre) || 'Sin lugar asignado')}</span></td>${TIPOS.map(t => `<td>${celdaMarca(ms.find(m => m.tipo === t))}</td>`).join('')}<td>${vs.length ? vs.map(o => `<span class="tag ${o.e.c}">${o.e.t}${o.e.dist != null ? ' · ' + metros(o.e.dist) : ''}</span>${o.x.respondida ? `<span class="small mute" style="display:block">${hora(o.x.respondida)}</span>` : o.x.enviada ? `<span class="small mute" style="display:block">enviada ${hora(o.x.enviada)}</span>` : ''}`).join('') : '<span class="mute">—</span>'}</td></tr>`; }).join('')
       : '<tr><td colspan="6" class="vacio">Aún no hay asesores. Créalos en la pestaña Asesores.</td></tr>';
     pintarMapa(mHoy.filter(m => !m.anulada), vHoy);
   }
@@ -546,19 +550,31 @@ function vistaAdmin() {
   async function pintarMapa(ms, vs) {
     const el = $('#mapa'); if (!el) return;
     try {
-      if (!window.L) {
+      if (!window.L) await (window.__cargaLeaflet = window.__cargaLeaflet || (() => {
         const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css'; if (SRI[l.href]) { l.integrity = SRI[l.href]; l.crossOrigin = 'anonymous'; } document.head.appendChild(l);
-        await cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js');
-      }
+        return cargarScript('https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js').catch(e => { window.__cargaLeaflet = null; throw e; });
+      })());
+      if (el !== $('#mapa')) return;
       if (!mapa || mapa.getContainer() !== el) {
-        mapa = L.map(el, { scrollWheelZoom: false }); capa = L.layerGroup().addTo(mapa);
+        mapa = L.map(el, { scrollWheelZoom: false }).setView([-2.9, -79.0], 12); capa = L.layerGroup().addTo(mapa);
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(mapa);
       }
       capa.clearLayers(); const pts = [];
       const lugares = {}; asesores().forEach(u => { if (u.lugar && u.lugar.lat != null) lugares[u.lugar.lat + ',' + u.lugar.lng] = u.lugar; });
       Object.values(lugares).forEach(l => { L.circle([l.lat, l.lng], { radius: l.radio || 150, color: '#e20613', weight: 1, fillOpacity: .06 }).bindTooltip(l.nombre || 'Lugar asignado').addTo(capa); pts.push([l.lat, l.lng]); });
-      ms.filter(m => m.lat != null).forEach(m => { L.circleMarker([m.lat, m.lng], { radius: 5, color: '#242323', fillOpacity: .7, weight: 1 }).bindTooltip(nom(m.uid) + ' · ' + NOMBRE[m.tipo] + ' ' + hora(m.ts)).addTo(capa); pts.push([m.lat, m.lng]); });
-      vs.filter(x => x.lat != null).forEach(x => { const e = estadoV(x); L.circleMarker([x.lat, x.lng], { radius: 9, color: e.alerta ? '#e20613' : '#1d6b3a', fillOpacity: .85, weight: 2 }).bindTooltip(nom(x.uid) + ' · verificación ' + hora(x.respondida) + ' · ' + e.t).addTo(capa); pts.push([x.lat, x.lng]); });
+      const porA = {}; const anota = (uid, p) => { (porA[uid] = porA[uid] || []).push(p); pts.push(p); };
+      ms.filter(m => m.lat != null).forEach(m => { L.circleMarker([m.lat, m.lng], { radius: 6, color: '#ffffff', fillColor: colorDe(m.uid), fillOpacity: .95, weight: 1.5 }).bindTooltip(nom(m.uid) + ' · ' + NOMBRE[m.tipo] + ' ' + hora(m.ts)).addTo(capa); anota(m.uid, [m.lat, m.lng]); });
+      vs.filter(x => x.lat != null).forEach(x => { const e = estadoV(x); L.circleMarker([x.lat, x.lng], { radius: 10, color: e.alerta ? '#e20613' : '#ffffff', fillColor: colorDe(x.uid), fillOpacity: .95, weight: e.alerta ? 4 : 3 }).bindTooltip(nom(x.uid) + ' · verificación ' + hora(x.respondida) + ' · ' + e.t).addTo(capa); anota(x.uid, [x.lat, x.lng]); });
+      try { if (leyenda) leyenda.remove(); } catch (e) { } leyenda = null;
+      const conPuntos = asesores().filter(u => porA[u.uid]);
+      if (conPuntos.length) {
+        leyenda = L.control({ position: 'bottomleft' });
+        leyenda.onAdd = () => { const d = L.DomUtil.create('div', 'leyenda'); L.DomEvent.disableClickPropagation(d); L.DomEvent.disableScrollPropagation(d);
+          d.innerHTML = `<b>Asesores</b><ul>${conPuntos.map(u => `<li><button type="button" data-ver="${esc(u.uid)}" title="Ver sus puntos en el mapa">${punto(u.uid)}${esc(u.nombre)}</button></li>`).join('')}</ul><p>Punto pequeño: marcación · grande: verificación · borde rojo: alerta</p>${conPuntos.length > 1 ? '<button type="button" data-ver="" class="todos">Ver todos</button>' : ''}`;
+          d.addEventListener('click', ev => { const b = ev.target.closest('[data-ver]'); if (!b) return; const p = b.dataset.ver ? porA[b.dataset.ver] : pts; if (p && p.length) mapa.fitBounds(p, { padding: [40, 40], maxZoom: 17 }); });
+          return d; };
+        leyenda.addTo(mapa);
+      }
       if (pts.length) mapa.fitBounds(pts, { padding: [30, 30], maxZoom: 16 }); else mapa.setView([-2.9, -79.0], 12);
       setTimeout(() => mapa.invalidateSize(), 50);
     } catch (e) { el.innerHTML = '<p class="vacio">No se pudo cargar el mapa.</p>'; }
