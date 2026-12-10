@@ -48,6 +48,14 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 window.addEventListener('appinstalled', () => { instalarEvt = null; $$('.banner-inst').forEach(b => b.remove()); toast('Listo: la app quedó instalada en tu pantalla de inicio.'); });
 const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const instalada = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+// Identificador de este dispositivo (se crea una vez y queda guardado en el navegador o en la app instalada).
+const DISP_K = 'asistencia_dispositivo';
+const idDispositivo = () => { let id = null; try { id = localStorage.getItem(DISP_K); } catch (e) { } if (!id) { id = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join(''); try { localStorage.setItem(DISP_K, id); } catch (e) { } } return id; };
+const modeloDispositivo = async () => {
+  try { if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) { const v = await navigator.userAgentData.getHighEntropyValues(['model', 'platform']); const m = [v.platform, v.model].filter(Boolean).join(' ').trim(); if (v.model) return m.slice(0, 120); } } catch (e) { }
+  const ua = navigator.userAgent, a = ua.match(/Android [\d.]+; ([^;)]+)/);
+  return /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : a && a[1] !== 'K' ? ('Android ' + a[1]).slice(0, 120) : /Android/.test(ua) ? 'Celular Android' : /Windows/.test(ua) ? 'Computadora Windows' : /Mac OS/.test(ua) ? 'Computadora Mac' : 'Otro dispositivo';
+};
 const permisoUbicacion = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state; } catch (e) { return 'prompt'; } };
 const ico = (d, s = 24) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><path fill="currentColor" d="${d}"/></svg>`;
 const I = {
@@ -108,15 +116,40 @@ async function apiFirebase() {
   const conv = d => { const x = d.data({ serverTimestamps: 'estimate' }); for (const k of ['ts', 'programada', 'enviada', 'vence', 'respondida', 'anuladaEn']) if (x[k] != null) x[k] = ms(x[k]); return { id: d.id, ...x }; };
   const escuchar = (q, cb) => q.onSnapshot(s => cb(s.docs.map(conv)), e => { console.error(e); toast(err(e), true); });
   let yo = null, msg = null;
+  // Cada asesor queda registrado en el primer dispositivo donde usa la app; desde otro no puede entrar y queda una alerta.
+  const revisarDispositivo = async (uid, perfil) => {
+    const id = idDispositivo(), reg = perfil.dispositivo;
+    if (reg && reg.id === id) return { ok: true };
+    if (reg) {
+      db.collection('alertas').add({ uid, tipo: 'otro_dispositivo', ts: TS(), dia: diaDe(Date.now()), disp: id, modelo: await modeloDispositivo() }).catch(() => { });
+      const desde = reg.registrado && reg.registrado.toMillis ? ' desde el ' + fechaCorta(diaDe(reg.registrado.toMillis())) : '';
+      return { bloqueado: true, msg: `Tu cuenta está registrada en otro dispositivo (${reg.modelo || 'celular'}${desde}) y solo puedes usarla ahí. Si cambiaste de celular, pide al administrador que libere tu dispositivo.` };
+    }
+    if (esIOS && !instalada()) return { pendiente: true }; // en iPhone se registra la app instalada, que guarda sus datos aparte de Safari
+    const nuevo = { id, modelo: await modeloDispositivo() };
+    await db.doc('usuarios/' + uid).update({ dispositivo: { ...nuevo, registrado: TS() } });
+    return { nuevo: { ...nuevo, registrado: Date.now() } };
+  };
   return {
     demo: false,
     onAuth(cb) {
+      let vigia = null, motivo = null;
       auth.onAuthStateChanged(async u => {
-        if (!u) { yo = null; return cb(null); }
+        if (vigia) { vigia(); vigia = null; }
+        if (!u) { yo = null; const m = motivo; motivo = null; return cb(null, m); }
         try {
           const s = await db.doc('usuarios/' + u.uid).get();
-          if (!s.exists || !s.data().activo) { await auth.signOut(); return cb(null, 'Tu usuario no está activo. Habla con tu administrador.'); }
-          yo = { uid: u.uid, ...s.data() }; cb(yo);
+          if (!s.exists || !s.data().activo) { motivo = 'Tu usuario no está activo. Habla con tu administrador.'; return auth.signOut(); }
+          let perfil = s.data();
+          if (perfil.rol === 'asesor') {
+            const r = await revisarDispositivo(u.uid, perfil);
+            if (r.bloqueado) { motivo = r.msg; return auth.signOut(); }
+            if (r.nuevo) perfil = { ...perfil, dispositivo: r.nuevo };
+            perfil.dispPendiente = !!r.pendiente;
+            const mio = idDispositivo();
+            vigia = db.doc('usuarios/' + u.uid).onSnapshot(x => { const d = x.data() || {}; if (!d.activo) { motivo = 'Tu usuario fue desactivado. Habla con tu administrador.'; auth.signOut(); } else if (d.dispositivo && d.dispositivo.id !== mio) { motivo = 'Tu cuenta se registró en otro dispositivo, así que aquí se cerró la sesión. Si no fuiste tú, avisa al administrador.'; auth.signOut(); } }, () => { });
+          }
+          yo = { uid: u.uid, ...perfil }; cb(yo);
         } catch (e) { cb(null, err(e)); }
       });
     },
@@ -132,9 +165,11 @@ async function apiFirebase() {
     marcasRango: (a, b, cb) => escuchar(db.collection('marcas').where('dia', '>=', a).where('dia', '<=', b), cb),
     verifsDe: (uid, dia, cb) => escuchar(db.collection('verificaciones').where('uid', '==', uid).where('visible', '==', true).where('dia', '==', dia), cb),
     verifsRango: (a, b, cb) => escuchar(db.collection('verificaciones').where('dia', '>=', a).where('dia', '<=', b), cb),
-    marcar: d => db.collection('marcas').add({ uid: yo.uid, tipo: d.tipo, ts: TS(), dia: diaDe(Date.now()), obs: d.obs || '', lat: d.lat, lng: d.lng, acc: d.acc, gps: d.gps }).then(() => {}, e => { throw new Error(/permission/.test(e.code || '') ? 'No se pudo guardar. Revisa que la fecha y hora de tu celular sean correctas.' : err(e)); }),
-    responder: (id, p) => db.doc('verificaciones/' + id).update({ respondida: TS(), estado: 'respondida', lat: p.lat, lng: p.lng, acc: p.acc, gps: p.gps }).catch(e => { throw new Error(/permission/.test(e.code || '') ? 'El plazo de esta verificación ya venció.' : err(e)); }),
+    marcar: d => db.collection('marcas').add({ uid: yo.uid, tipo: d.tipo, ts: TS(), dia: diaDe(Date.now()), obs: d.obs || '', lat: d.lat, lng: d.lng, acc: d.acc, gps: d.gps, disp: idDispositivo() }).then(() => {}, e => { throw new Error(/permission/.test(e.code || '') ? (yo.dispositivo ? 'No se pudo guardar. Revisa que la fecha y hora de tu celular sean correctas; si sigue fallando, avisa al administrador.' : 'Este dispositivo no está registrado para tu cuenta.') : err(e)); }),
+    responder: (id, p) => db.doc('verificaciones/' + id).update({ respondida: TS(), estado: 'respondida', lat: p.lat, lng: p.lng, acc: p.acc, gps: p.gps, disp: idDispositivo() }).catch(e => { throw new Error(/permission/.test(e.code || '') ? 'El plazo de esta verificación ya venció.' : err(e)); }),
     usuarios: cb => escuchar(db.collection('usuarios'), l => cb(l.map(u => ({ ...u, uid: u.id })))),
+    alertasRango: (a, b, cb) => escuchar(db.collection('alertas').where('dia', '>=', a).where('dia', '<=', b), cb),
+    async liberarDispositivo(uid) { try { await db.doc('usuarios/' + uid).update({ dispositivo: null }); await db.doc('tokens/' + uid).set({ lista: [], actualizado: TS() }); } catch (e) { throw new Error(err(e)); } },
     tokens: cb => db.collection('tokens').onSnapshot(s => cb(Object.fromEntries(s.docs.map(d => [d.id, (d.data().lista || []).length]))), () => cb({})),
     async crearUsuario(d) {
       if (String(d.clave).length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
@@ -183,7 +218,7 @@ async function apiFirebase() {
       if (!msg) { msg = fb.messaging(); msg.onMessage(m => toast((m.notification && m.notification.title) || 'Nueva verificación de presencia')); }
       const t = await msg.getToken({ vapidKey: self.VAPID_KEY, serviceWorkerRegistration: reg });
       if (!t) throw new Error('No se pudo registrar este equipo para recibir avisos.');
-      await db.doc('tokens/' + yo.uid).set({ lista: fb.firestore.FieldValue.arrayUnion(t), actualizado: TS() }, { merge: true });
+      await db.doc('tokens/' + yo.uid).set({ lista: [t], actualizado: TS(), disp: idDispositivo() }); // solo el dispositivo registrado recibe avisos
     }
   };
 }
@@ -227,6 +262,8 @@ function apiDemo() {
     usuarios: cb => sub(() => cb(Object.entries(S.usuarios).map(([uid, x]) => ({ uid, ...x })))),
     async verificarAhora(uid, plazoMin) { const now = Date.now(); S.verifs.push({ id: rid(), uid, dia: diaDe(now), programada: now, visible: true, estado: 'enviada', enviada: now, vence: now + plazoMin * 6e4, respondida: null, origen: 'manual' }); save(); return { ok: true, demo: true }; },
     tokens: cb => sub(() => cb(S.tokens || {})),
+    alertasRango: (a, b, cb) => sub(() => cb((S.alertas || []).filter(x => x.dia >= a && x.dia <= b))),
+    async liberarDispositivo(uid) { S.usuarios[uid].dispositivo = null; save(); },
     async crearUsuario(d) {
       if (Object.values(S.usuarios).some(x => x.usuario === d.usuario.toLowerCase())) throw new Error('Ese usuario ya existe.');
       if (d.clave.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
@@ -245,7 +282,8 @@ function semilla() {
   const nombres = ['Andrea Vélez', 'Carlos Ortiz', 'María José Calle', 'Diego Pesántez', 'Gabriela Ordóñez', 'Jorge Andrade', 'Paola Sarmiento', 'Luis Guamán', 'Daniela Cordero', 'Fernando Ochoa', 'Valeria Tapia', 'Santiago Crespo', 'Lucía Peña', 'Andrés Jara', 'Karina Molina'];
   const lugares = [{ nombre: 'Oficina matriz', lat: -2.8974, lng: -79.0045, radio: 150 }, { nombre: 'Punto norte', lat: -2.8790, lng: -78.9930, radio: 200 }, { nombre: 'Punto sur', lat: -2.9150, lng: -79.0220, radio: 200 }];
   const S = { usuarios: { admin: { usuario: 'admin', nombre: 'Administración', rol: 'admin', activo: true, lugar: null } }, claves: {}, marcas: [], verifs: [], config: DEF, tokens: {} };
-  nombres.forEach((n, i) => { const uid = 'a' + (i + 1); S.usuarios[uid] = { usuario: 'asesor' + (i + 1), nombre: n, rol: 'asesor', activo: true, lugar: lugares[i % 3] }; if (i % 4 !== 3) S.tokens[uid] = 1; });
+  nombres.forEach((n, i) => { const uid = 'a' + (i + 1); S.usuarios[uid] = { usuario: 'asesor' + (i + 1), nombre: n, rol: 'asesor', activo: true, lugar: lugares[i % 3] }; if (i % 4 !== 3) S.tokens[uid] = 1; if (i % 5 !== 4) S.usuarios[uid].dispositivo = { id: 'demo' + i, modelo: ['Android Samsung SM-A155M', 'iPhone', 'Android Xiaomi 23129RAA4G', 'Android motorola moto g54 5G'][i % 4], registrado: Date.now() - (i + 2) * 864e5 }; });
+  S.alertas = [{ id: rid(), uid: 'a3', tipo: 'otro_dispositivo', ts: Date.now() - 47 * 6e4, dia: diaDe(Date.now()), disp: 'otro', modelo: 'Android Infinix X6525' }];
   let seed = 7; const rnd = () => (seed = (seed * 9301 + 49297) % 233280) / 233280;
   const now = Date.now(), hoy = diaDe(now); let dia = hoy, dias = [];
   while (dias.length < 8) { dia = sumarDias(dia, -1); if (laborable(dia, DEF)) dias.push(dia); }
@@ -378,7 +416,7 @@ function tutorial(inicio) {
   const tm = $('[data-tab=marcar]'); if (tm && tm.getAttribute('aria-current') !== 'page') tm.click();
   const h = cfg.horario;
   const pasos = [
-    { id: 'hola', ic: I.reloj, t: 'Te mostramos la app', x: '<p>En un minuto recorremos tu pantalla: dónde ves la hora, cómo marcas y dónde aparecen las verificaciones. Al final dejamos tu celular listo.</p>' },
+    { id: 'hola', ic: I.reloj, t: 'Te mostramos la app', x: '<p>En un minuto recorremos tu pantalla: dónde ves la hora, cómo marcas y dónde aparecen las verificaciones. Al final dejamos tu celular listo.</p><p>Tu cuenta queda registrada en este dispositivo: solo podrás usarla aquí.</p>' },
     { id: 'reloj', sel: '.reloj', t: 'La hora oficial', x: '<p>Con esta hora se registran tus marcas. La pone el servidor, no tu celular.</p>' },
     { id: 'linea', sel: '.linea', t: 'Tus cuatro marcas del día', x: `<p>Entrada <b>${esc(h.entrada)}</b>, salida a almuerzo <b>${esc(h.almuerzo)}</b>, regreso <b>${esc(h.regreso)}</b> y salida <b>${esc(h.salida)}</b>. Cuando marcas, aquí aparece la hora registrada.</p>` },
     { id: 'boton', sel: '#bMarca', alt: '.cerrado', t: 'Marca con un toque', x: `<p>El botón muestra siempre la marca que te toca. Si marcas fuera de horario te pedirá el motivo.</p><p>Llegar antes de las ${esc(h.entrada)} o salir después de las ${esc(h.salida)} <b>no necesita justificación</b>.</p>` },
@@ -510,7 +548,7 @@ function vistaAsesor() {
     v.innerHTML = `<section class="reloj"><div class="hora num" id="hora"></div><div class="fecha">${(() => { const p = ecP(Date.now()); return DIAS[p.wd] + ' ' + p.d + ' de ' + MESES[p.m - 1]; })()}${lab ? '' : ' · día no laborable'}</div></section>
       <ol class="linea">${TIPOS.map(t => { const m = val.find(x => x.tipo === t); const d = m ? desvio(m, cfg) : 0;
         return `<li class="${m ? 'hecha' : ''}${t === sig ? ' sig' : ''}"><span class="prog">${esc(cfg.horario[t])}</span><span><b>${NOMBRE[t]}</b>${m ? `<span class="obs">${fuera(m, cfg) ? `<span class="tag a">${txtDesvio(d)}</span>` : fueraHorario(m, cfg) ? `<span class="tag">${txtDesvio(d)}</span>` : ''}${m.manual ? '<span class="tag">registrada por el administrador</span>' : ''}${m.gps !== 'ok' && !m.manual ? '<span class="tag w">sin GPS</span>' : ''}${esc(m.obs || '')}</span>` : ''}</span><span class="real">${m ? hora(m.ts) : ''}</span></li>`; }).join('')}</ol>
-      ${sig ? `<form class="accion" id="fMarca"><button class="prim grande" id="bMarca">Marcar ${NOMBRE[sig].toLowerCase()}</button>
+      ${yo.dispPendiente ? '<div class="aviso"><b>Instala la app para marcar</b>En iPhone, tu cuenta se registra en la app instalada. Toca Compartir → «Agregar a pantalla de inicio» y abre la app desde el ícono nuevo.</div>' : sig ? `<form class="accion" id="fMarca"><button class="prim grande" id="bMarca">Marcar ${NOMBRE[sig].toLowerCase()}</button>
         <div id="obsBox" hidden><div class="alerta" id="obsTxt"></div><label><span id="obsLbl">Observación (obligatoria)</span><textarea id="obs" maxlength="300" placeholder="Explica por qué marcas a esta hora"></textarea></label></div></form>`
         : '<div class="cerrado">Jornada completa. Ya registraste tus cuatro marcas de hoy.</div>'}
       ${aviso}<p class="nota">La app registra tu ubicación solo cuando marcas y cuando respondes una verificación de presencia. La hora la pone el servidor.</p>`;
@@ -575,9 +613,11 @@ function vistaAsesor() {
 function vistaAdmin() {
   document.body.className = 'admin';
   app().innerHTML = barra('Administrador', [['hoy', 'Hoy'], ['marcas', 'Marcaciones'], ['verifs', 'Verificaciones'], ['resumen', 'Resumen mensual'], ['asesores', 'Asesores'], ['ajustes', 'Ajustes']]) + '<div class="cuerpo" id="vista"></div>' + PIE;
-  let hoy = diaDe(Date.now()), us = [], toks = {}, mHoy = [], vHoy = [], tab = 'hoy', subR = [], mapa = null, capa = null, leyenda = null;
+  let hoy = diaDe(Date.now()), us = [], toks = {}, mHoy = [], vHoy = [], tab = 'hoy', subR = [], mapa = null, capa = null, leyenda = null, aHoy = [];
   const asesores = () => us.filter(u => u.rol === 'asesor').sort((a, b) => a.nombre.localeCompare(b.nombre));
   const nom = uid => (us.find(u => u.uid === uid) || {}).nombre || 'Usuario eliminado';
+  const msReg = d => d && d.registrado ? (d.registrado.toMillis ? d.registrado.toMillis() : +d.registrado) : null;
+  const celDisp = u => u.dispositivo ? `${esc(u.dispositivo.modelo || 'Registrado')}<span class="small mute" style="display:block">${msReg(u.dispositivo) ? 'desde el ' + fechaCorta(diaDe(msReg(u.dispositivo))) : ''}</span><button class="mini" data-lib="${esc(u.uid)}">Liberar</button>` : '<span class="tag a">sin registrar</span>';
   const PALETA = ['#1f6feb', '#f28e2b', '#2ca02c', '#8e44ad', '#8c564b', '#e377c2', '#17becf', '#b5a300', '#0b2e6b', '#00a884', '#f1c40f', '#6b6b6b', '#7cb342', '#ff9da7', '#111111'];
   const creadoMs = u => (u.creado && u.creado.toMillis ? u.creado.toMillis() : +u.creado) || 0;
   const colorDe = uid => { const l = us.filter(u => u.rol === 'asesor').sort((a, b) => creadoMs(a) - creadoMs(b) || a.nombre.localeCompare(b.nombre)); const i = l.findIndex(u => u.uid === uid); return i < 0 ? '#999999' : PALETA[i % PALETA.length]; };
@@ -590,6 +630,7 @@ function vistaAdmin() {
   quitar.push(api.tokens(t => { toks = t; if (tab === 'asesores') pintar(); }));
   quitar.push(api.marcasRango(hoy, hoy, l => { mHoy = l; if (tab === 'hoy') pintar(); }));
   quitar.push(api.verifsRango(hoy, hoy, l => { vHoy = l; if (tab === 'hoy') pintar(); }));
+  quitar.push(api.alertasRango(hoy, hoy, l => { aHoy = l; if (tab === 'hoy') pintar(); }));
   reloj = setInterval(() => { if (diaDe(Date.now()) !== hoy) { limpiar(); vistaAdmin(); } }, 60000);
   activarTabs(t => { tab = t; cortarR(); mapa = null; pintar(true); });
   $('[data-tab=hoy]').setAttribute('aria-current', 'page');
@@ -626,14 +667,16 @@ function vistaAdmin() {
     const est = vHoy.map(x => ({ x, e: estadoV(x) }));
     const enZona = est.filter(o => o.e.t === 'En zona' || o.e.t === 'Respondió').length, alertas = est.filter(o => o.e.alerta).length;
     const lab = laborable(hoy, cfg);
-    if (!$('#tHoy')) v.innerHTML = `<div class="cab"><h2 id="tit"></h2><span class="mute small" id="sub"></span></div><div class="kpis" id="k"></div><div class="dos"><div class="scroll"><table class="stack"><thead><tr><th>Asesor</th><th>Entrada</th><th>Almuerzo</th><th>Regreso</th><th>Salida</th><th>Verificación</th></tr></thead><tbody id="tHoy"></tbody></table></div><div class="mapa" id="mapa"></div></div>`;
+    if (!$('#tHoy')) v.innerHTML = `<div class="cab"><h2 id="tit"></h2><span class="mute small" id="sub"></span></div><div class="kpis" id="k"></div><div id="alDisp"></div><div class="dos"><div class="scroll"><table class="stack"><thead><tr><th>Asesor</th><th>Entrada</th><th>Almuerzo</th><th>Regreso</th><th>Salida</th><th>Verificación</th></tr></thead><tbody id="tHoy"></tbody></table></div><div class="mapa" id="mapa"></div></div>`;
     if (!$('#tHoy').dataset.listo) { $('#tHoy').dataset.listo = '1'; $('#tHoy').addEventListener('click', e => { const b = e.target.closest('[data-verificar]'); if (b) verificarAhora(b.dataset.verificar); }); }
     const p = ecP(now); $('#tit').textContent = DIAS[p.wd] + ' ' + p.d + ' de ' + MESES[p.m - 1];
     $('#sub').textContent = lab ? `Horario ${cfg.horario.entrada} · ${cfg.horario.almuerzo} · ${cfg.horario.regreso} · ${cfg.horario.salida}` : 'Hoy no es día laborable';
     $('#k').innerHTML = [[A.length, 'asesores activos'], [ent.length, 'marcaron entrada'], [tarde.length, 'llegaron tarde', tarde.length], [A.length - ent.length, 'sin marcar entrada', lab && now > msDe(hoy, cfg.horario.entrada) + cfg.tolDespues * 6e4 && A.length - ent.length], [enZona, 'verificaciones confirmadas'], [alertas, 'verificaciones con alerta', alertas]]
       .map(([n, t, w]) => `<div><div class="num${w ? ' w' : ''}">${n}</div><p>${t}</p></div>`).join('');
+    const porUA = {}; aHoy.slice().sort((x, y) => (x.ts || 0) - (y.ts || 0)).forEach(a => (porUA[a.uid] = porUA[a.uid] || []).push(a));
+    $('#alDisp').innerHTML = aHoy.length ? `<div class="alerta-disp" role="alert"><b>Intentos de usar una cuenta desde otro dispositivo hoy</b><ul>${Object.entries(porUA).map(([uid, l]) => `<li><b>${esc(nom(uid))}</b>: ${l.length} ${l.length === 1 ? 'intento' : 'intentos'}; el último a las ${hora(l[l.length - 1].ts)} desde ${esc(l[l.length - 1].modelo || 'otro dispositivo')}.</li>`).join('')}</ul></div>` : '';
     $('#tHoy').innerHTML = A.length ? A.map(u => { const ms = porU(u.uid), vs = est.filter(o => o.x.uid === u.uid);
-      return `<tr><td>${punto(u.uid)}<b>${esc(u.nombre)}</b><span class="small mute" style="display:block">${esc((u.lugar && u.lugar.nombre) || 'Sin lugar asignado')}</span></td>${TIPOS.map(t => `<td>${celdaMarca(ms.find(m => m.tipo === t))}</td>`).join('')}<td>${vs.length ? vs.map(o => `<span class="tag ${o.e.c}">${o.e.t}${o.e.dist != null ? ' · ' + metros(o.e.dist) : ''}</span>${o.x.respondida ? `<span class="small mute" style="display:block">${hora(o.x.respondida)}</span>` : o.x.enviada ? `<span class="small mute" style="display:block">enviada ${hora(o.x.enviada)}</span>` : ''}`).join('') : '<span class="mute">—</span>'}${vs.some(o => o.x.estado === 'enviada' && !o.x.respondida && o.x.vence > now) ? '' : `<button class="mini" data-verificar="${esc(u.uid)}">Verificar ahora</button>`}</td></tr>`; }).join('')
+      return `<tr><td>${punto(u.uid)}<b>${esc(u.nombre)}</b>${porUA[u.uid] ? ' <span class="tag w">otro dispositivo</span>' : ''}<span class="small mute" style="display:block">${esc((u.lugar && u.lugar.nombre) || 'Sin lugar asignado')}</span></td>${TIPOS.map(t => `<td>${celdaMarca(ms.find(m => m.tipo === t))}</td>`).join('')}<td>${vs.length ? vs.map(o => `<span class="tag ${o.e.c}">${o.e.t}${o.e.dist != null ? ' · ' + metros(o.e.dist) : ''}</span>${o.x.respondida ? `<span class="small mute" style="display:block">${hora(o.x.respondida)}</span>` : o.x.enviada ? `<span class="small mute" style="display:block">enviada ${hora(o.x.enviada)}</span>` : ''}`).join('') : '<span class="mute">—</span>'}${vs.some(o => o.x.estado === 'enviada' && !o.x.respondida && o.x.vence > now) ? '' : `<button class="mini" data-verificar="${esc(u.uid)}">Verificar ahora</button>`}</td></tr>`; }).join('')
       : '<tr><td colspan="6" class="vacio">Aún no hay asesores. Créalos en la pestaña Asesores.</td></tr>';
     pintarMapa(mHoy.filter(m => !m.anulada), vHoy);
   }
@@ -779,8 +822,8 @@ function vistaAdmin() {
         <label>Radio permitido (m)<input name="radio" type="number" min="30" max="5000" value="150"></label>
         <button type="button" id="aqui">Usar mi ubicación actual</button><button class="prim" id="gN">Crear asesor</button>
       </form><p class="small mute">Para copiar coordenadas: en Google Maps mantén presionado el lugar y copia los dos números que aparecen. El asesor podrá cambiar su contraseña desde su app.</p></details>
-      <div class="scroll" style="margin-top:16px"><table class="stack"><thead><tr><th>Nombre</th><th>Usuario</th><th>Lugar asignado</th><th>Notificaciones</th><th>Estado</th><th></th></tr></thead><tbody>
-      ${asesores().map(u => `<tr><td><b>${esc(u.nombre)}</b></td><td>${esc(u.usuario)}</td><td>${u.lugar && u.lugar.lat != null ? `<a href="${mapsUrl(u.lugar.lat, u.lugar.lng)}" target="_blank" rel="noopener">${esc(u.lugar.nombre || 'Ver')}</a> · ${u.lugar.radio || 150} m` : '<span class="tag a">sin lugar</span>'}</td><td>${toks[u.uid] ? '<span class="tag ok">activas</span>' : '<span class="tag w">no activadas</span>'}</td><td>${u.activo ? '<span class="tag ok">activo</span>' : '<span class="tag">inactivo</span>'}</td><td style="white-space:nowrap"><button data-ed="${esc(u.uid)}">Editar</button> <button data-act="${esc(u.uid)}">${u.activo ? 'Desactivar' : 'Activar'}</button></td></tr>`).join('') || '<tr><td colspan="6" class="vacio">Todavía no hay asesores.</td></tr>'}
+      <div class="scroll" style="margin-top:16px"><table class="stack"><thead><tr><th>Nombre</th><th>Usuario</th><th>Lugar asignado</th><th>Notificaciones</th><th>Dispositivo</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${asesores().map(u => `<tr><td><b>${esc(u.nombre)}</b></td><td>${esc(u.usuario)}</td><td>${u.lugar && u.lugar.lat != null ? `<a href="${mapsUrl(u.lugar.lat, u.lugar.lng)}" target="_blank" rel="noopener">${esc(u.lugar.nombre || 'Ver')}</a> · ${u.lugar.radio || 150} m` : '<span class="tag a">sin lugar</span>'}</td><td>${toks[u.uid] ? '<span class="tag ok">activas</span>' : '<span class="tag w">no activadas</span>'}</td><td>${celDisp(u)}</td><td>${u.activo ? '<span class="tag ok">activo</span>' : '<span class="tag">inactivo</span>'}</td><td style="white-space:nowrap"><button data-ed="${esc(u.uid)}">Editar</button> <button data-act="${esc(u.uid)}">${u.activo ? 'Desactivar' : 'Activar'}</button></td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Todavía no hay asesores.</td></tr>'}
       </tbody></table></div>
       <p class="small mute">Si un asesor olvida su contraseña: desactívalo y créale un usuario nuevo (por ejemplo, «asesor3b»). Su historial anterior se conserva.</p>`;
     const f = $('#fNuevo');
@@ -788,6 +831,11 @@ function vistaAdmin() {
     const modoEditar = uid => { const u = us.find(x => x.uid === uid); f.dataset.uid = uid; f.closest('details').open = true; $('#sumN').textContent = 'Editar: ' + u.nombre; f.nombre.value = u.nombre; f.usuario.value = u.usuario; f.usuario.disabled = true; f.clave.disabled = true; f.clave.required = false; f.lnom.value = (u.lugar && u.lugar.nombre) || ''; f.lat.value = u.lugar && u.lugar.lat != null ? u.lugar.lat : ''; f.lng.value = u.lugar && u.lugar.lng != null ? u.lugar.lng : ''; f.radio.value = (u.lugar && u.lugar.radio) || 150; $('#gN').textContent = 'Guardar cambios'; f.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
     if (editando) modoEditar(editando);
     $$('[data-ed]').forEach(b => b.addEventListener('click', () => modoEditar(b.dataset.ed)));
+    $$('[data-lib]').forEach(b => b.addEventListener('click', () => {
+      const u = us.find(x => x.uid === b.dataset.lib);
+      const m = modal(`<div class="cab-modal">${ico(I.cel, 26)}<h2>Liberar dispositivo</h2></div><p>La cuenta de <b>${esc(u.nombre)}</b> está registrada en <b>${esc((u.dispositivo && u.dispositivo.modelo) || 'un dispositivo')}</b>. Si la liberas, quedará registrada en el primer dispositivo donde se abra la app.</p><p class="small mute">Úsalo cuando el asesor cambie de celular: libera y pídele que abra la app en el nuevo.</p><div class="pie-modal"><button data-cerrar>Cancelar</button><button class="prim" id="libSi">Liberar</button></div>`);
+      $('#libSi', m).addEventListener('click', async e => { e.target.disabled = true; try { await api.liberarDispositivo(u.uid); cerrarModal(m); toast('Dispositivo liberado. ' + u.nombre + ' puede abrir la app en su nuevo celular.'); } catch (x) { toast(x.message, true); e.target.disabled = false; } });
+    }));
     $$('[data-act]').forEach(b => b.addEventListener('click', async () => { const u = us.find(x => x.uid === b.dataset.act); try { await api.actualizarUsuario(u.uid, { activo: !u.activo }); toast(u.activo ? 'Asesor desactivado.' : 'Asesor activado.'); } catch (x) { toast(x.message, true); } }));
     $('#aqui').addEventListener('click', async e => { e.target.disabled = true; const p = await ubicacion(); e.target.disabled = false; if (p.gps !== 'ok') { toast('No se pudo obtener tu ubicación.', true); return; } f.lat.value = p.lat.toFixed(6); f.lng.value = p.lng.toFixed(6); });
     f.addEventListener('submit', async e => {
