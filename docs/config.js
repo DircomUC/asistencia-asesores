@@ -22,3 +22,7 @@ self.VAPID_KEY = "BMeSY3I8tihrXCNOvsaVMxhPCxmeyf0esOo-5pT66zIIqeBcwNpgtUsDDSI5TG
 //    identificador de acceso (asesor1@asesores.app). No se envía ningún correo.
 //    No lo cambies después de crear usuarios.
 self.DOMINIO_USUARIOS = "asesores.app";
+
+// 4) Mensajero de verificaciones inmediatas (Google Apps Script, ver la carpeta mensajero/).
+//    Envía la notificación cuando el administrador pulsa «Verificar ahora».
+self.MENSAJERO_URL = "https://script.google.com/macros/s/AKfycbxc0yUjUVYbjTq8aneSLpEy8Ai32HSo0yUWqFqQKCxrFZr6ku8QuXHuR1fRd4L24zCxTQ/exec";
