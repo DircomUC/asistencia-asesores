@@ -22,7 +22,7 @@ const ecP = ms => { const d = new Date(ms - OFF); return { y: d.getUTCFullYear()
 const diaDe = ms => { const p = ecP(ms); return p.y * 1e4 + p.m * 100 + p.d; };
 const msDe = (dia, hhmm) => { const [h, mi] = hhmm.split(':').map(Number); return Date.UTC(Math.floor(dia / 1e4), Math.floor(dia / 100) % 100 - 1, dia % 100, h, mi) + OFF; };
 const hora = ms => { const p = ecP(ms); return pad(p.h) + ':' + pad(p.mi); };
-const DEF = { horario: { entrada: '08:00', almuerzo: '12:00', regreso: '13:00', salida: '17:00' }, dias: [1, 2, 3, 4, 5], verifPorDia: 1, plazoMin: 20, feriados: [] };
+const DEF = { horario: { entrada: '08:00', almuerzo: '12:00', regreso: '13:00', salida: '17:00' }, dias: [1, 2, 3, 4, 5], verifPorDia: 1, plazoMin: 10, feriados: [] };
 const MARGEN = 15 * 6e4;
 
 async function main() {
