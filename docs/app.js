@@ -17,7 +17,7 @@ const TIPOS = ['entrada', 'almuerzo', 'regreso', 'salida'];
 const NOMBRE = { entrada: 'Entrada', almuerzo: 'Salida a almuerzo', regreso: 'Regreso de almuerzo', salida: 'Salida' };
 const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-const DEF = { horario: { entrada: '08:00', almuerzo: '12:00', regreso: '13:00', salida: '17:00' }, tolAntes: 10, tolDespues: 5, dias: [1, 2, 3, 4, 5], verifPorDia: 1, plazoMin: 20, feriados: [] };
+const DEF = { horario: { entrada: '08:00', almuerzo: '12:00', regreso: '13:00', salida: '17:00' }, tolAntes: 10, tolDespues: 5, dias: [1, 2, 3, 4, 5], verifPorDia: 1, plazoMin: 10, feriados: [] };
 const ecP = ms => { const d = new Date(ms - OFF); return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), s: d.getUTCSeconds(), wd: d.getUTCDay() }; };
 const diaDe = ms => { const p = ecP(ms); return p.y * 1e4 + p.m * 100 + p.d; };
 const hora = ms => { if (ms == null) return '—'; const p = ecP(ms); return pad(p.h) + ':' + pad(p.mi); };
@@ -161,7 +161,7 @@ function apiDemo() {
     const hoy = diaDe(Date.now());
     S.prueba = S.prueba || {};
     if (yo && yo.rol === 'asesor' && S.prueba[yo.uid] !== hoy) {
-      S.prueba[yo.uid] = hoy; const now = Date.now(); S.verifs = S.verifs.filter(v => !(v.uid === yo.uid && v.dia === hoy)); S.verifs.push({ id: rid(), uid: yo.uid, dia: hoy, programada: now - 60e3, visible: true, estado: 'enviada', enviada: now - 60e3, vence: now + 19 * 60e3, respondida: null }); save();
+      S.prueba[yo.uid] = hoy; const now = Date.now(); S.verifs = S.verifs.filter(v => !(v.uid === yo.uid && v.dia === hoy)); S.verifs.push({ id: rid(), uid: yo.uid, dia: hoy, programada: now - 60e3, visible: true, estado: 'enviada', enviada: now - 60e3, vence: now + 9 * 60e3, respondida: null }); save();
     }
   };
   return {
@@ -222,9 +222,9 @@ function semilla() {
       }
       const prog = msDe(d, rnd() < 0.5 ? '09:30' : '14:30') + Math.round(rnd() * 120) * 6e4;
       if (prog > now) { S.verifs.push({ id: rid() + uid, uid, dia: d, programada: prog, visible: false, estado: 'programada', respondida: null }); return; }
-      const v = { id: rid() + uid, uid, dia: d, programada: prog, visible: true, estado: 'enviada', enviada: prog + 4 * 6e4, vence: prog + 24 * 6e4, respondida: null }, r = rnd();
-      if (r < 0.78) Object.assign(v, { estado: 'respondida', respondida: v.enviada + Math.round(rnd() * 12) * 6e4 }, cerca(u.lugar, 1));
-      else if (r < 0.9) Object.assign(v, { estado: 'respondida', respondida: v.enviada + Math.round(rnd() * 15) * 6e4 }, cerca(u.lugar, 6));
+      const v = { id: rid() + uid, uid, dia: d, programada: prog, visible: true, estado: 'enviada', enviada: prog + 4 * 6e4, vence: prog + 14 * 6e4, respondida: null }, r = rnd();
+      if (r < 0.78) Object.assign(v, { estado: 'respondida', respondida: v.enviada + Math.round(rnd() * 9) * 6e4 }, cerca(u.lugar, 1));
+      else if (r < 0.9) Object.assign(v, { estado: 'respondida', respondida: v.enviada + Math.round(rnd() * 9) * 6e4 }, cerca(u.lugar, 6));
       else if (v.vence < now) v.estado = 'sin_respuesta';
       S.verifs.push(v);
     });
@@ -596,7 +596,7 @@ function vistaAdmin() {
     $('#fAj').addEventListener('submit', async e => {
       e.preventDefault(); const f = e.target;
       const fer = f.fer.value.split(/\s+/).map(s => s.trim()).filter(s => /^\d{4}-\d{2}-\d{2}$/.test(s));
-      const c = { horario: Object.fromEntries(TIPOS.map(t => [t, f['h_' + t].value])), tolAntes: Math.max(0, +f.ta.value || 0), tolDespues: Math.max(0, +f.td.value || 0), dias: $$('input[name=d]:checked', f).map(x => +x.value), verifPorDia: +f.vp.value, plazoMin: Math.min(60, Math.max(5, +f.pl.value || 20)), feriados: fer };
+      const c = { horario: Object.fromEntries(TIPOS.map(t => [t, f['h_' + t].value])), tolAntes: Math.max(0, +f.ta.value || 0), tolDespues: Math.max(0, +f.td.value || 0), dias: $$('input[name=d]:checked', f).map(x => +x.value), verifPorDia: +f.vp.value, plazoMin: Math.min(60, Math.max(5, +f.pl.value || 10)), feriados: fer };
       try { await api.guardarConfig(c); toast('Ajustes guardados.'); } catch (x) { toast(x.message, true); }
     });
   }
