@@ -38,6 +38,26 @@ document.addEventListener('error', e => {
   if (i.dataset.paso === '0') { i.dataset.paso = '1'; i.src = LOGO_WEB; return; }
   const t = document.createElement('span'); t.className = 'logo-txt'; t.innerHTML = 'Universidad Católica<br>de <b>Cuenca</b>'; i.replaceWith(t);
 }, true);
+// ---------- apariencia, instalación e íconos ----------
+const TEMA_K = 'asistencia_tema';
+let tema = 'claro'; try { tema = localStorage.getItem(TEMA_K) || 'claro'; } catch (e) { }
+const aplicarTema = t => { const r = document.documentElement; if (t === 'oscuro') r.dataset.theme = 'dark'; else if (t === 'auto') delete r.dataset.theme; else r.dataset.theme = 'light'; };
+aplicarTema(tema);
+let instalarEvt = null;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instalarEvt = e; });
+window.addEventListener('appinstalled', () => { instalarEvt = null; });
+const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const instalada = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const permisoUbicacion = async () => { try { return (await navigator.permissions.query({ name: 'geolocation' })).state; } catch (e) { return 'prompt'; } };
+const ico = (d, s = 24) => `<svg viewBox="0 0 24 24" width="${s}" height="${s}" aria-hidden="true"><path fill="currentColor" d="${d}"/></svg>`;
+const I = {
+  engrane: 'M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7 7 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.47.47 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.74 8.87a.47.47 0 0 0 .12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.61l-2.01-1.58zM12 15.6a3.6 3.6 0 1 1 0-7.2 3.6 3.6 0 0 1 0 7.2z',
+  pin: 'M12 2a7 7 0 0 0-7 7c0 5.25 7 13 7 13s7-7.75 7-13a7 7 0 0 0-7-7zm0 9.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z',
+  campana: 'M12 22a2 2 0 0 0 2-2h-4a2 2 0 0 0 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4a1.5 1.5 0 0 0-3 0v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z',
+  cel: 'M17 1H7a2 2 0 0 0-2 2v18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3a2 2 0 0 0-2-2zm-5 21a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5-5H7V4h10v13z',
+  reloj: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11H8v-2h3V6h2v7z',
+  check: 'M9 16.2 4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4z'
+};
 const PIE = '<footer class="pie">Universidad Católica de Cuenca · Registro de asistencia de asesores comerciales</footer>';
 let tt; const toast = (t, err) => { const e = $('#toast'); e.textContent = t; e.className = 'on' + (err ? ' err' : ''); clearTimeout(tt); tt = setTimeout(() => e.className = '', 4000); };
 const normCfg = c => ({ ...DEF, ...(c || {}), horario: { ...DEF.horario, ...((c || {}).horario || {}) } });
@@ -263,11 +283,89 @@ function vistaLogin(msg) {
 
 const barra = (rol, tabs) => `${DEMO ? '<div class="banda-demo">Vista previa: los datos son de ejemplo y se guardan solo en este navegador.</div>' : ''}
   <header class="barra"><div class="izq">${logo()}<div class="quien"><b>${esc(yo.nombre)}</b><span>${rol}</span></div></div>
-  <nav class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}">${t}</button>`).join('')}<button id="salir">Salir</button></nav></header>`;
+  <nav class="tabs">${tabs.map(([k, t]) => `<button data-tab="${k}">${t}</button>`).join('')}<button id="cfgBtn" class="btn-cfg" aria-label="Configuración">${ico(I.engrane, 18)}<span>Configuración</span></button><button id="salir">Salir</button></nav></header>`;
 const activarTabs = (fn) => {
   $$('[data-tab]').forEach(b => b.addEventListener('click', () => { $$('[data-tab]').forEach(x => x.removeAttribute('aria-current')); b.setAttribute('aria-current', 'page'); fn(b.dataset.tab); }));
   $('#salir').addEventListener('click', () => api.logout());
+  $('#cfgBtn').addEventListener('click', abrirConfig);
 };
+
+// ---------- ventanas emergentes: configuración y tutorial ----------
+let refrescarAsesor = null;
+function modal(html) {
+  const m = document.createElement('div'); m.className = 'modal'; m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
+  m.innerHTML = '<div class="caja">' + html + '</div>'; document.body.appendChild(m);
+  m.addEventListener('click', e => { if (e.target === m || e.target.closest('[data-cerrar]')) cerrarModal(m); });
+  return m;
+}
+const cerrarModal = m => { if (m && m.parentNode) { m.remove(); if (m.alCerrar) m.alCerrar(); } };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { const m = $$('.modal').pop(); if (m) cerrarModal(m); } });
+const estadosPermisos = async () => ({ instalada: instalada(), ubic: await permisoUbicacion(), avisos: api.estadoAvisos() });
+const filaEstado = (ok, txt, d) => `<div class="estado-fila ${ok ? 'ok' : 'pend'}">${ico(ok ? I.check : d, 20)}<span>${txt}</span></div>`;
+const filasEstado = e => filaEstado(e.instalada, e.instalada ? 'App instalada en la pantalla de inicio' : 'App sin instalar en la pantalla de inicio', I.cel)
+  + filaEstado(e.ubic === 'granted', e.ubic === 'granted' ? 'Ubicación permitida' : e.ubic === 'denied' ? 'Ubicación bloqueada en el navegador' : 'Ubicación sin permiso todavía', I.pin)
+  + filaEstado(e.avisos === 'granted' || e.avisos === 'demo', e.avisos === 'granted' ? 'Notificaciones activas' : e.avisos === 'demo' ? 'Notificaciones (no aplican en la vista previa)' : e.avisos === 'denied' ? 'Notificaciones bloqueadas en el navegador' : 'Notificaciones sin activar', I.campana);
+
+async function abrirConfig() {
+  const asesor = yo && yo.rol === 'asesor';
+  const m = modal(`<div class="cab-modal">${ico(I.engrane, 26)}<h2>Configuración</h2></div>
+    <fieldset><legend>Apariencia</legend>${[['claro', 'Claro (fondo blanco)'], ['oscuro', 'Oscuro'], ['auto', 'Automático, como mi dispositivo']].map(([v, t]) => `<label class="opc"><input type="radio" name="tema" value="${v}" ${tema === v ? 'checked' : ''}>${t}</label>`).join('')}</fieldset>
+    ${asesor ? '<fieldset><legend>Este dispositivo</legend><div id="cfgEstado" class="small mute">Revisando…</div></fieldset><button id="verTut">Ver el tutorial y activar permisos</button>' : ''}
+    <div class="pie-modal"><span></span><button class="prim" data-cerrar>Listo</button></div>`);
+  $$('input[name=tema]', m).forEach(i => i.addEventListener('change', () => { tema = i.value; try { localStorage.setItem(TEMA_K, tema); } catch (e) { } aplicarTema(tema); }));
+  if (asesor) {
+    $('#verTut', m).addEventListener('click', () => { cerrarModal(m); tutorial(0); });
+    const box = $('#cfgEstado', m); const e = await estadosPermisos(); if (box) box.innerHTML = filasEstado(e);
+  }
+}
+
+const TUT_K = () => 'asistencia_tutorial_' + (yo ? yo.uid : '');
+function tutorial(inicio) {
+  const pasos = ['como', 'instalar', 'ubicacion', 'avisos', 'listo'];
+  let i = typeof inicio === 'string' ? Math.max(0, pasos.indexOf(inicio)) : (inicio || 0);
+  const m = modal('<div id="tut"></div>'); m.classList.add('tut');
+  m.alCerrar = () => { try { localStorage.setItem(TUT_K(), '1'); } catch (e) { } if (refrescarAsesor) refrescarAsesor(); };
+  const msg = (ok, t) => `<p class="${ok ? 'ok-linea' : 'mal-linea'}">${t}</p>`;
+  const pintar = async () => {
+    const p = pasos[i], box = $('#tut', m); if (!box) return;
+    const h = cfg.horario; let cuerpo = '', icono = I.reloj, titulo = '';
+    if (p === 'como') {
+      titulo = 'Así funciona tu registro de asistencia';
+      cuerpo = `<ol class="tut-lista">
+        <li><b>Marca cuatro veces al día:</b> entrada ${esc(h.entrada)}, salida a almuerzo ${esc(h.almuerzo)}, regreso ${esc(h.regreso)} y salida ${esc(h.salida)}. Solo se activa el botón que corresponde.</li>
+        <li><b>Si marcas fuera de horario,</b> la app te pide escribir el motivo en una observación.</li>
+        <li><b>Verificación de presencia:</b> una vez al día, a una hora al azar, te llegará un aviso. Tienes ${esc(cfg.plazoMin)} minutos para tocar «Estoy aquí».</li>
+        <li><b>Tu ubicación</b> se registra solo cuando marcas y cuando respondes una verificación, nunca de forma continua. La hora la pone el servidor.</li></ol>
+        <p class="small mute">En los siguientes pasos dejamos la app lista en tu celular.</p>`;
+    } else if (p === 'instalar') {
+      icono = I.cel; titulo = 'Agrega la app a tu pantalla de inicio';
+      if (instalada()) cuerpo = msg(true, 'Listo: estás usando la app instalada.');
+      else if (instalarEvt) cuerpo = '<p>Así la abres con un toque, como cualquier otra app, y recibes bien los avisos.</p><button class="prim grande" id="tInstalar">Agregar a la pantalla de inicio</button><p id="tInstMsg"></p>';
+      else if (esIOS) cuerpo = '<p>En iPhone este paso es <b>obligatorio</b> para recibir las verificaciones.</p><ol class="tut-lista"><li>Toca el botón <b>Compartir</b> de Safari (el cuadrado con la flecha hacia arriba).</li><li>Elige <b>«Agregar a pantalla de inicio»</b> y luego <b>Agregar</b>.</li><li>Cierra Safari y abre la app desde el <b>ícono nuevo</b>; ahí terminarás de activar las notificaciones.</li></ol>';
+      else cuerpo = '<p>Así la abres con un toque y recibes bien los avisos.</p><ol class="tut-lista"><li>Toca el menú <b>⋮</b> de Chrome, arriba a la derecha.</li><li>Elige <b>«Instalar app»</b> o <b>«Agregar a la pantalla principal»</b>.</li><li>Confirma con <b>Instalar</b>.</li></ol>';
+    } else if (p === 'ubicacion') {
+      icono = I.pin; titulo = 'Permite tu ubicación';
+      const st = await permisoUbicacion();
+      cuerpo = '<p>La app guarda tu ubicación únicamente al marcar y al responder una verificación.</p>' + (st === 'granted' ? msg(true, 'Ubicación permitida.') : st === 'denied' ? msg(false, 'La ubicación está bloqueada. Actívala en los ajustes del navegador para este sitio: candado junto a la dirección → Permisos → Ubicación → Permitir.') : '<button class="prim grande" id="tUbic">Permitir ubicación</button>');
+    } else if (p === 'avisos') {
+      icono = I.campana; titulo = 'Activa las notificaciones';
+      const st = api.estadoAvisos();
+      cuerpo = '<p>Por aquí te llegarán las verificaciones de presencia. Si no las activas, no te enterarás y quedarán «Sin respuesta».</p>' + (st === 'granted' ? msg(true, 'Notificaciones activas.') : st === 'demo' ? '<p class="small mute">En la vista previa no se envían notificaciones.</p>' : st === 'instalar' ? msg(false, 'En iPhone primero agrega la app a la pantalla de inicio (paso anterior) y ábrela desde el ícono nuevo. Al entrar, este tutorial te mostrará el botón para activarlas.') : st === 'denied' ? msg(false, 'Las notificaciones están bloqueadas. Actívalas en los ajustes del navegador para este sitio: candado junto a la dirección → Permisos → Notificaciones → Permitir.') : st === 'no' ? msg(false, 'Este navegador no puede recibir avisos. Abre la app en Google Chrome (Android) o instálala desde Safari (iPhone).') : '<button class="prim grande" id="tAvisos">Activar notificaciones</button>');
+    } else {
+      icono = I.check; titulo = '¡Todo listo!';
+      cuerpo = filasEstado(await estadosPermisos()) + '<p class="small mute">Puedes volver a ver este tutorial cuando quieras desde <b>Configuración</b>.</p>';
+    }
+    box.innerHTML = `<div class="tut-ico">${ico(icono, 30)}</div><p class="small mute">Paso ${i + 1} de ${pasos.length}</p><h2>${titulo}</h2>${cuerpo}
+      <div class="puntos">${pasos.map((_, k) => `<span class="${k === i ? 'on' : ''}"></span>`).join('')}</div>
+      <div class="pie-modal">${i > 0 ? '<button id="tAtras">Atrás</button>' : '<button data-cerrar>Omitir</button>'}<button class="prim" id="tSig">${i === pasos.length - 1 ? 'Empezar' : 'Siguiente'}</button></div>`;
+    $('#tSig', m).addEventListener('click', () => { if (i === pasos.length - 1) cerrarModal(m); else { i++; pintar(); } });
+    if ($('#tAtras', m)) $('#tAtras', m).addEventListener('click', () => { i--; pintar(); });
+    if ($('#tInstalar', m)) $('#tInstalar', m).addEventListener('click', async () => { try { instalarEvt.prompt(); const r = await instalarEvt.userChoice; instalarEvt = null; $('#tInstMsg', m).outerHTML = msg(r.outcome === 'accepted', r.outcome === 'accepted' ? 'App agregada a tu pantalla de inicio.' : 'No se instaló. Puedes hacerlo luego desde el menú de Chrome.'); } catch (e) { toast('No se pudo abrir la instalación.', true); } });
+    if ($('#tUbic', m)) $('#tUbic', m).addEventListener('click', async e => { e.target.disabled = true; e.target.textContent = 'Esperando tu permiso…'; const r = await ubicacion(); if (r.gps === 'ok') { toast('Ubicación permitida.'); i++; } else toast(r.gps === 'denegado' ? 'Bloqueaste la ubicación; actívala en los ajustes del navegador.' : 'No se pudo obtener la ubicación. Revisa que el GPS esté encendido.', true); pintar(); });
+    if ($('#tAvisos', m)) $('#tAvisos', m).addEventListener('click', async e => { e.target.disabled = true; e.target.textContent = 'Esperando tu permiso…'; try { await api.activarAvisos(true); toast('Notificaciones activadas.'); i++; } catch (x) { toast(x.message, true); } pintar(); });
+  };
+  pintar();
+}
 
 // ---------- ASESOR ----------
 function vistaAsesor() {
@@ -278,6 +376,9 @@ function vistaAsesor() {
   quitar.push(api.marcasDe(yo.uid, hoy, hoy, l => { marcas = l; pintarMarcar(); }));
   quitar.push(api.verifsDe(yo.uid, hoy, l => { verifs = l; pintarVerif(); }));
   if (api.estadoAvisos() === 'granted') api.activarAvisos(false).catch(() => { });
+  refrescarAsesor = () => { if (tab === 'marcar') pintarMarcar(); };
+  if (!DEMO && 'serviceWorker' in navigator) navigator.serviceWorker.register('firebase-messaging-sw.js').catch(() => { });
+  setTimeout(() => { let visto = null; try { visto = localStorage.getItem(TUT_K()); } catch (e) { } if ($('.modal')) return; if (!visto) tutorial(0); else if (instalada() && api.estadoAvisos() === 'default') tutorial('avisos'); }, 700);
   activarTabs(t => { tab = t; if (subVista) { subVista(); subVista = null; } t === 'marcar' ? pintarMarcar(true) : t === 'historial' ? pintarHistorial() : pintarClave(); });
   $('[data-tab=marcar]').setAttribute('aria-current', 'page');
 
