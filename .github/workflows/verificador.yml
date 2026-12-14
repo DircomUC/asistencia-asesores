@@ -1,9 +1,9 @@
 name: Verificador de presencia
 on:
   schedule:
-    # Cada 10 minutos de 07:00 a 17:59 hora de Ecuador (12:00-22:59 UTC), lunes a sábado.
-    # El script revisa los días laborables y feriados configurados en la app.
-    - cron: '*/10 12-22 * * 1-6'
+    # Cada 10 minutos de 06:00 a 18:59 hora de Ecuador (11:00-23:59 UTC), todos los días.
+    # El script revisa los días de trabajo de cada asesor y los feriados configurados en la app.
+    - cron: '*/10 11-23 * * *'
   workflow_dispatch:
 concurrency:
   group: verificador
