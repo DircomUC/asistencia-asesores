@@ -170,7 +170,7 @@ async function apiFirebase() {
     verifsDe: (uid, dia, cb) => escuchar(db.collection('verificaciones').where('uid', '==', uid).where('visible', '==', true).where('dia', '==', dia), cb),
     verifsRango: (a, b, cb) => escuchar(db.collection('verificaciones').where('dia', '>=', a).where('dia', '<=', b), cb),
     marcar: d => db.collection('marcas').add({ uid: yo.uid, tipo: d.tipo, ts: TS(), dia: diaDe(Date.now()), obs: d.obs || '', lat: d.lat, lng: d.lng, acc: d.acc, gps: d.gps, disp: idDispositivo() }).then(() => {}, e => { throw new Error(/permission/.test(e.code || '') ? (yo.dispositivos && yo.dispositivos[idDispositivo()] ? 'No se pudo guardar. Revisa que la fecha y hora de tu celular sean correctas; si sigue fallando, avisa al administrador.' : 'Este dispositivo no está registrado para tu cuenta.') : err(e)); }),
-    responder: (id, p) => db.doc('verificaciones/' + id).update({ respondida: TS(), estado: 'respondida', lat: p.lat, lng: p.lng, acc: p.acc, gps: p.gps, disp: idDispositivo() }).catch(e => { throw new Error(/permission/.test(e.code || '') ? 'El plazo de esta verificación ya venció.' : err(e)); }),
+    responder: (id, p) => db.doc('verificaciones/' + id).update({ respondida: TS(), estado: 'respondida', lat: p.lat, lng: p.lng, acc: p.acc, gps: p.gps, disp: idDispositivo(), ...(p.obs ? { obs: p.obs } : {}) }).catch(e => { throw new Error(/permission/.test(e.code || '') ? 'El plazo de esta verificación ya venció.' : err(e)); }),
     usuarios: cb => escuchar(db.collection('usuarios'), l => cb(l.map(u => ({ ...u, uid: u.id })))),
     alertasRango: (a, b, cb) => escuchar(db.collection('alertas').where('dia', '>=', a).where('dia', '<=', b), cb),
     async quitarDispositivo(uid, id) {
@@ -524,7 +524,10 @@ function tutorial(inicio) {
 function vistaAsesor() {
   document.body.className = 'asesor';
   app().innerHTML = barra('Asesor', [['marcar', 'Marcar'], ['historial', 'Mi historial'], ['clave', 'Contraseña']]) + '<div class="cuerpo"><div id="verifBox"></div><div id="vista"></div></div>' + PIE;
-  let hoy = diaDe(Date.now()), marcas = [], verifs = [], subVista = null, enviando = false, tab = 'marcar';
+  let hoy = diaDe(Date.now()), marcas = [], verifs = [], subVista = null, enviando = false, tab = 'marcar', lejos = null;
+  // ¿La ubicación está fuera del radio del lugar asignado (o no se pudo obtener)? Si es así, se pide una observación.
+  const fueraDeZona = p => { const l = yo.lugar; if (!l || l.lat == null) return null; if (p.gps !== 'ok') return { sinGps: true }; const dist = distancia(p.lat, p.lng, l.lat, l.lng); return dist > (l.radio || 150) ? { dist } : null; };
+  const txtLejos = z => z.sinGps ? 'No pudimos obtener tu ubicación. Activa el GPS o escribe el motivo.' : `Estás a ${metros(z.dist)} de ${yo.lugar.nombre || 'tu lugar asignado'} (radio permitido: ${yo.lugar.radio || 150} m). Escribe el motivo.`;
   quitar.push(api.config(c => { cfg = yo.horario ? { ...c, horario: { ...c.horario, ...yo.horario } } : c; pintarMarcar(); }));
   quitar.push(api.marcasDe(yo.uid, hoy, hoy, l => { marcas = l; pintarMarcar(); }));
   quitar.push(api.verifsDe(yo.uid, hoy, l => { verifs = l; pintarVerif(); }));
@@ -551,7 +554,17 @@ function vistaAsesor() {
       + (!pend.length && hecha ? `<div class="okverif">Verificación de hoy confirmada a las ${hora(hecha.respondida)}.</div>` : '');
     $$('[data-resp]', box).forEach(b => b.addEventListener('click', async () => {
       b.disabled = true; b.textContent = 'Obteniendo tu ubicación…';
-      const p = await ubicacion();
+      const p = await ubicacion(), z = fueraDeZona(p);
+      if (z) {
+        const obs = await new Promise(ok => {
+          const m = modal(`<div class="cab-modal">${ico(I.pin, 26)}<h2>Estás fuera de tu zona</h2></div><p>${esc(txtLejos(z))}</p><label>Motivo (obligatorio)<textarea id="vObs" maxlength="300" placeholder="Ej.: visita a un cliente en otra dirección"></textarea></label><div class="pie-modal"><span></span><button class="prim" id="vEnv">Enviar verificación</button></div>`);
+          m.alCerrar = () => { if (!m.dataset.listo) ok(null); };
+          $('#vObs', m).focus();
+          $('#vEnv', m).addEventListener('click', () => { const t = $('#vObs', m).value.trim(); if (t.length < 5) { toast('Escribe el motivo.', true); return; } m.dataset.listo = '1'; ok(t); cerrarModal(m); });
+        });
+        if (!obs) { b.disabled = false; b.textContent = 'Estoy aquí'; return; }
+        p.obs = obs;
+      }
       try { await api.responder(b.dataset.resp, p); toast(p.gps === 'ok' ? 'Verificación confirmada.' : 'Verificación confirmada, pero sin ubicación. Activa el GPS la próxima vez.', p.gps !== 'ok'); }
       catch (e) { toast(e.message, true); b.disabled = false; b.textContent = 'Estoy aquí'; }
     }));
@@ -578,7 +591,7 @@ function vistaAsesor() {
       <ol class="linea">${TIPOS.map(t => { const m = val.find(x => x.tipo === t); const d = m ? desvio(m, cfg) : 0;
         return `<li class="${m ? 'hecha' : ''}${t === sig ? ' sig' : ''}"><span class="prog">${esc(cfg.horario[t])}</span><span><b>${NOMBRE[t]}</b>${m ? `<span class="obs">${fuera(m, cfg) ? `<span class="tag a">${txtDesvio(d)}</span>` : fueraHorario(m, cfg) ? `<span class="tag">${txtDesvio(d)}</span>` : ''}${m.manual ? '<span class="tag">registrada por el administrador</span>' : ''}${m.gps !== 'ok' && !m.manual ? '<span class="tag w">sin GPS</span>' : ''}${esc(m.obs || '')}</span>` : ''}</span><span class="real">${m ? hora(m.ts) : ''}</span></li>`; }).join('')}</ol>
       ${yo.dispPendiente ? '<div class="aviso"><b>Instala la app para marcar</b>En iPhone, tu cuenta se registra en la app instalada. Toca Compartir → «Agregar a pantalla de inicio» y abre la app desde el ícono nuevo.</div>' : sig ? `<form class="accion" id="fMarca"><button class="prim grande" id="bMarca">Marcar ${NOMBRE[sig].toLowerCase()}</button>
-        <div id="obsBox" hidden><div class="alerta" id="obsTxt"></div><label><span id="obsLbl">Observación (obligatoria)</span><textarea id="obs" maxlength="300" placeholder="Explica por qué marcas a esta hora"></textarea></label></div></form>`
+        <div id="obsBox" hidden><div class="alerta" id="obsTxt"></div><label><span id="obsLbl">Observación (obligatoria)</span><textarea id="obs" maxlength="300" placeholder="Explica el motivo"></textarea></label></div></form>`
         : '<div class="cerrado">Jornada completa. Ya registraste tus cuatro marcas de hoy.</div>'}
       ${aviso}<p class="nota">La app registra tu ubicación solo cuando marcas y cuando respondes una verificación de presencia. La hora la pone el servidor.</p>`;
     if ($('#obs')) $('#obs').value = conserva;
@@ -589,9 +602,12 @@ function vistaAsesor() {
       e.preventDefault(); if (enviando) return;
       const t = siguiente(marcas), req = necesitaObs(t), obs = $('#obs').value.trim();
       if (req && obs.length < 5) { toast('Escribe una observación: estás marcando fuera del horario.', true); $('#obs').focus(); return; }
+      if (lejos && lejos.tipo === t && obs.length < 5) { toast('Escribe una observación: estás lejos de tu lugar asignado.', true); $('#obs').focus(); return; }
       enviando = true; const b = $('#bMarca'); b.disabled = true; b.textContent = 'Obteniendo tu ubicación…'; $('#obs').value = '';
       const pos = await ubicacion();
-      try { await api.marcar({ tipo: t, obs, ...pos }); toast(NOMBRE[t] + ' registrada' + (pos.gps === 'ok' ? '.' : ', sin ubicación. Activa el GPS.'), pos.gps !== 'ok'); }
+      const z = fueraDeZona(pos);
+      if (z && obs.length < 5) { lejos = { tipo: t, ...z }; enviando = false; pintarMarcar(); toast(txtLejos(z), true); const o = $('#obs'); if (o) o.focus(); return; }
+      try { await api.marcar({ tipo: t, obs, ...pos }); lejos = null; toast(NOMBRE[t] + ' registrada' + (pos.gps === 'ok' ? '.' : ', sin ubicación. Activa el GPS.'), pos.gps !== 'ok'); }
       catch (x) { toast(x.message, true); enviando = false; pintarMarcar(); const o = $('#obs'); if (o) o.value = obs; return; }
       enviando = false; pintarMarcar();
     });
@@ -602,11 +618,12 @@ function vistaAsesor() {
   }
   function opcionalObs(t) { return !!t && laborable(hoy, cfg) && !necesitaObs(t) && fueraHorario({ tipo: t, dia: hoy, ts: Date.now() }, cfg); }
   function revisarObs() {
-    const box = $('#obsBox'); if (!box) return; const t = siguiente(marcas), req = necesitaObs(t), opc = !req && opcionalObs(t);
+    const box = $('#obsBox'); if (!box) return; const t = siguiente(marcas), lj = lejos && lejos.tipo === t ? lejos : null, req = necesitaObs(t) || !!lj, opc = !req && opcionalObs(t);
     box.hidden = !req && !opc; $('#obs').required = req;
     $('#obsLbl').textContent = req ? 'Observación (obligatoria)' : 'Observación (opcional)';
     $('#obsTxt').className = req ? 'alerta' : 'aviso-suave';
     if (opc) { const d = Math.round((Date.now() - msDe(hoy, cfg.horario[t])) / 6e4); $('#obsTxt').textContent = `Estás marcando tu ${NOMBRE[t].toLowerCase()} ${durTxt(d)} ${d < 0 ? 'antes' : 'después'} de las ${cfg.horario[t]}. No necesitas justificarlo; si quieres, deja una nota.`; }
+    if (lj && !necesitaObs(t)) { $('#obsTxt').textContent = txtLejos(lj); return; }
     if (req) $('#obsTxt').textContent = !laborable(hoy, cfg) ? 'Hoy no es un día laborable. Indica el motivo de la marca.' : (d => `Tu hora de ${NOMBRE[t].toLowerCase()} es ${cfg.horario[t]} y estás marcando ${durTxt(d)} ${d < 0 ? 'antes' : 'después'}. Indica el motivo.`)(Math.round((Date.now() - msDe(hoy, cfg.horario[t])) / 6e4));
   }
 
@@ -655,6 +672,8 @@ function vistaAdmin() {
   const colorDe = uid => { const l = us.filter(u => u.rol === 'asesor').sort((a, b) => creadoMs(a) - creadoMs(b) || a.nombre.localeCompare(b.nombre)); const i = l.findIndex(u => u.uid === uid); return i < 0 ? '#999999' : PALETA[i % PALETA.length]; };
   const punto = uid => `<i class="punto" style="background:${colorDe(uid)}" aria-hidden="true"></i>`;
   const lugarDe = uid => (us.find(u => u.uid === uid) || {}).lugar;
+  const distLugar = m => { const l = lugarDe(m.uid); return m.lat != null && l && l.lat != null ? distancia(m.lat, m.lng, l.lat, l.lng) : null; };
+  const lejosM = m => { const l = lugarDe(m.uid), d = distLugar(m); return d != null && d > (l.radio || 150); };
   const cortarR = () => { subR.forEach(f => f()); subR = []; };
   quitar.push(cortarR);
   quitar.push(api.config(c => { cfg = c; pintar(); }));
@@ -680,7 +699,7 @@ function vistaAdmin() {
   const celdaMarca = m => {
     if (!m) return '<span class="mute">—</span>';
     const f = fuera(m, cfg);
-    return `<span class="celda"><b>${hora(m.ts)}</b>${f ? ` <span class="tag ${m.obs ? 'a' : 'w'}">${txtDesvio(desvio(m, cfg))}${m.obs ? '' : ' · sin observación'}</span>` : fueraHorario(m, cfg) ? ` <span class="tag">${txtDesvio(desvio(m, cfg))}</span>` : ''}${m.gps !== 'ok' && !m.manual ? ' <span class="tag w">sin GPS</span>' : ''}${m.manual ? ' <span class="tag">manual</span>' : ''}${m.obs ? `<span class="obs">${esc(m.obs)}</span>` : ''}</span>`;
+    return `<span class="celda"><b>${hora(m.ts)}</b>${f ? ` <span class="tag ${m.obs ? 'a' : 'w'}">${txtDesvio(desvio(m, cfg))}${m.obs ? '' : ' · sin observación'}</span>` : fueraHorario(m, cfg) ? ` <span class="tag">${txtDesvio(desvio(m, cfg))}</span>` : ''}${m.gps !== 'ok' && !m.manual ? ' <span class="tag w">sin GPS</span>' : ''}${lejosM(m) ? ` <span class="tag ${m.obs ? 'a' : 'w'}">a ${metros(distLugar(m))}</span>` : ''}${m.manual ? ' <span class="tag">manual</span>' : ''}${m.obs ? `<span class="obs">${esc(m.obs)}</span>` : ''}</span>`;
   };
   const rango = (a, b, cb) => { cortarR(); let M = [], V = []; subR.push(api.marcasRango(a, b, l => { M = l; cb(M, V); })); subR.push(api.verifsRango(a, b, l => { V = l; cb(M, V); })); };
 
@@ -766,7 +785,7 @@ function vistaAdmin() {
   function pintarMarcas() {
     const v = $('#vista'), a = hoy;
     v.innerHTML = `<div class="cab"><h2>Marcaciones</h2><button id="csv" class="prim">Descargar Excel (CSV)</button></div>
-      ${filtrosHtml(a, hoy, '<label>Mostrar<select id="fS"><option value="">Todas</option><option value="fuera">Fuera de horario</option><option value="sinobs">Fuera de horario sin observación</option><option value="singps">Sin GPS</option><option value="anul">Anuladas</option></select></label>')}
+      ${filtrosHtml(a, hoy, '<label>Mostrar<select id="fS"><option value="">Todas</option><option value="fuera">Fuera de horario</option><option value="sinobs">Fuera de horario sin observación</option><option value="singps">Sin GPS</option><option value="lejos">Fuera de zona</option><option value="anul">Anuladas</option></select></label>')}
       <details><summary>Agregar una marca manual</summary><form class="rejilla" id="fMan">
         <label>Asesor<select name="u" required>${asesores().map(u => `<option value="${esc(u.uid)}">${esc(u.nombre)}</option>`).join('')}</select></label>
         <label>Marca<select name="t">${TIPOS.map(t => `<option value="${t}">${NOMBRE[t]}</option>`).join('')}</select></label>
@@ -776,10 +795,10 @@ function vistaAdmin() {
     let M = [], filas = [];
     const render = () => {
       const u = $('#fU').value, s = $('#fS').value;
-      filas = M.filter(m => (!u || m.uid === u) && (s === 'anul' ? m.anulada : !m.anulada) && (!s || s === 'anul' || (s === 'fuera' && fuera(m, cfg)) || (s === 'sinobs' && fuera(m, cfg) && !m.obs) || (s === 'singps' && m.gps !== 'ok' && !m.manual)))
+      filas = M.filter(m => (!u || m.uid === u) && (s === 'anul' ? m.anulada : !m.anulada) && (!s || s === 'anul' || (s === 'fuera' && fuera(m, cfg)) || (s === 'sinobs' && fuera(m, cfg) && !m.obs) || (s === 'singps' && m.gps !== 'ok' && !m.manual) || (s === 'lejos' && lejosM(m))))
         .sort((x, y) => y.ts - x.ts);
       $('#tb').innerHTML = filas.length ? filas.map(m => { const d = desvio(m, cfg), f = fuera(m, cfg), l = lugarDe(m.uid), dist = m.lat != null && l && l.lat != null ? distancia(m.lat, m.lng, l.lat, l.lng) : null;
-        return `<tr><td>${fechaCorta(m.dia)}</td><td>${esc(nom(m.uid))}</td><td>${NOMBRE[m.tipo] || esc(m.tipo)}${m.manual ? ' <span class="tag">manual</span>' : ''}${m.anulada ? ` <span class="tag w">anulada</span><span class="small mute" style="display:block">${esc(m.motivoAnulacion || '')}</span>` : ''}</td><td class="n"><b>${hora(m.ts)}</b></td><td class="n">${f ? `<span class="tag ${m.obs ? 'a' : 'w'}">${txtDesvio(d)}</span>` : `<span class="mute">${txtDesvio(d)}</span>`}</td><td>${m.obs ? esc(m.obs) : f ? '<span class="tag w">falta observación</span>' : ''}</td><td>${m.lat != null ? `<a href="${mapsUrl(m.lat, m.lng)}" target="_blank" rel="noopener">${dist != null ? metros(dist) + ' del lugar' : 'Ver en mapa'}</a>` : m.manual ? '' : '<span class="tag w">sin GPS</span>'}</td><td>${m.anulada ? (principal ? `<button data-restaurar="${esc(m.id)}">Restaurar</button>` : '') : `<button data-anular="${esc(m.id)}">Anular</button>`}</td></tr>`; }).join('')
+        return `<tr><td>${fechaCorta(m.dia)}</td><td>${esc(nom(m.uid))}</td><td>${NOMBRE[m.tipo] || esc(m.tipo)}${m.manual ? ' <span class="tag">manual</span>' : ''}${m.anulada ? ` <span class="tag w">anulada</span><span class="small mute" style="display:block">${esc(m.motivoAnulacion || '')}</span>` : ''}</td><td class="n"><b>${hora(m.ts)}</b></td><td class="n">${f ? `<span class="tag ${m.obs ? 'a' : 'w'}">${txtDesvio(d)}</span>` : `<span class="mute">${txtDesvio(d)}</span>`}</td><td>${m.obs ? esc(m.obs) : f ? '<span class="tag w">falta observación</span>' : ''}</td><td>${m.lat != null ? `<a href="${mapsUrl(m.lat, m.lng)}" target="_blank" rel="noopener">${dist != null ? metros(dist) + ' del lugar' : 'Ver en mapa'}</a>${dist != null && dist > (l.radio || 150) ? ' <span class="tag w">fuera de zona</span>' : ''}` : m.manual ? '' : '<span class="tag w">sin GPS</span>'}</td><td>${m.anulada ? (principal ? `<button data-restaurar="${esc(m.id)}">Restaurar</button>` : '') : `<button data-anular="${esc(m.id)}">Anular</button>`}</td></tr>`; }).join('')
         : '<tr><td colspan="8" class="vacio">No hay marcaciones con estos filtros.</td></tr>';
       $$('[data-restaurar]').forEach(b => b.addEventListener('click', () => restaurarMarca(b.dataset.restaurar, M.find(x => x.id === b.dataset.restaurar))));
       $$('[data-anular]').forEach(b => b.addEventListener('click', () => {
@@ -807,7 +826,7 @@ function vistaAdmin() {
     const render = () => {
       const u = $('#fU').value, s = $('#fS').value;
       filas = V.filter(x => (!u || x.uid === u)).map(x => ({ x, e: estadoV(x) })).filter(o => !s || o.e.alerta).sort((p, q) => (q.x.enviada || q.x.programada) - (p.x.enviada || p.x.programada));
-      $('#tb').innerHTML = filas.length ? filas.map(({ x, e }) => `<tr><td>${fechaCorta(x.dia)}</td><td>${esc(nom(x.uid))}</td><td class="n">${x.enviada ? hora(x.enviada) : `<span class="mute">${e.t === 'Programada' ? 'pendiente' : '—'}</span>`}</td><td class="n">${hora(x.respondida)}</td><td class="n">${x.respondida && x.enviada ? Math.round((x.respondida - x.enviada) / 6e4) + ' min' : '—'}</td><td><span class="tag ${e.c}">${e.t}</span>${x.origen === 'manual' ? '<span class="tag">a pedido</span>' : ''}${e.d ? `<span class="small mute" style="display:block">${esc(e.d)}</span>` : ''}</td><td>${x.lat != null ? `<a href="${mapsUrl(x.lat, x.lng)}" target="_blank" rel="noopener">${e.dist != null ? metros(e.dist) + ' del lugar' : 'Ver en mapa'}</a>${x.acc ? `<span class="small mute" style="display:block">precisión ±${x.acc} m</span>` : ''}` : ''}</td></tr>`).join('')
+      $('#tb').innerHTML = filas.length ? filas.map(({ x, e }) => `<tr><td>${fechaCorta(x.dia)}</td><td>${esc(nom(x.uid))}</td><td class="n">${x.enviada ? hora(x.enviada) : `<span class="mute">${e.t === 'Programada' ? 'pendiente' : '—'}</span>`}</td><td class="n">${hora(x.respondida)}</td><td class="n">${x.respondida && x.enviada ? Math.round((x.respondida - x.enviada) / 6e4) + ' min' : '—'}</td><td><span class="tag ${e.c}">${e.t}</span>${x.origen === 'manual' ? '<span class="tag">a pedido</span>' : ''}${x.obs ? `<span class="small" style="display:block">Motivo: ${esc(x.obs)}</span>` : ''}${e.d ? `<span class="small mute" style="display:block">${esc(e.d)}</span>` : ''}</td><td>${x.lat != null ? `<a href="${mapsUrl(x.lat, x.lng)}" target="_blank" rel="noopener">${e.dist != null ? metros(e.dist) + ' del lugar' : 'Ver en mapa'}</a>${x.acc ? `<span class="small mute" style="display:block">precisión ±${x.acc} m</span>` : ''}` : ''}</td></tr>`).join('')
         : '<tr><td colspan="7" class="vacio">No hay verificaciones con estos filtros.</td></tr>';
     };
     const cargar = () => { const de = diaIso($('#fDe').value), aa = diaIso($('#fA').value); if (de && aa) rango(de, aa, (m, vv) => { V = vv; render(); }); };
