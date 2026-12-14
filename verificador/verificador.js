@@ -58,13 +58,16 @@ async function agendar(dia, cfg) {
   if ((await ref.get()).exists) return;
   const n = Math.max(0, Math.min(3, cfg.verifPorDia | 0));
   const us = await db.collection('usuarios').where('rol', '==', 'asesor').where('activo', '==', true).get();
-  const vs = ventanas(dia, cfg);
   await db.runTransaction(async t => {
     if ((await t.get(ref)).exists) return;
     let total = 0;
-    for (const u of us.docs) for (const ms of (n && vs.length ? sortear(vs, n) : [])) {
+    for (const u of us.docs) {
+      // Cada asesor usa su horario personalizado si lo tiene; si no, el general.
+      const vs = ventanas(dia, { ...cfg, horario: { ...cfg.horario, ...(u.data().horario || {}) } });
+      for (const ms of (n && vs.length ? sortear(vs, n) : [])) {
       t.set(db.collection('verificaciones').doc(), { uid: u.id, dia, programada: Timestamp.fromMillis(ms), visible: false, estado: 'programada', enviada: null, vence: null, respondida: null, lat: null, lng: null, acc: null, gps: null });
       total++;
+      }
     }
     t.set(ref, { creada: FieldValue.serverTimestamp(), total });
     console.log('Agenda del día preparada.');
