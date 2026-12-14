@@ -82,6 +82,9 @@ const txtDesvio = d => d === 0 ? 'a la hora' : (d > 0 ? '+' : '−') + durTxt(d)
 const validas = ms => ms.filter(m => !m.anulada).sort((a, b) => a.ts - b.ts);
 const siguiente = ms => { const v = validas(ms); if (!v.length) return 'entrada'; const i = TIPOS.indexOf(v[v.length - 1].tipo); return i < 0 || i >= 3 ? null : TIPOS[i + 1]; };
 const laborable = (dia, cfg) => cfg.dias.includes(wdDe(dia)) && !(cfg.feriados || []).includes(isoDe(dia));
+// Días de trabajo personalizados por asesor (por ejemplo, solo fines de semana); si no tiene, se usan los generales.
+const DIAS_U = {};
+const trabaja = (dia, uid, cfg) => laborable(dia, uid && DIAS_U[uid] ? { ...cfg, dias: DIAS_U[uid] } : cfg);
 // Huellas de integridad (SRI): el navegador rechaza la librería si alguien la altera en el servidor externo.
 const SRI = {
   "https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js": "sha384-ZaR6mWzmJtrRibZ1Vm7SoHFr8OXjyAuGAXalGDKqbxFT18oi/z+oZLIRFkpeNor1",
@@ -197,7 +200,7 @@ async function apiFirebase() {
         if (ya.exists) { await sa.signOut().catch(() => { }); throw new Error('Ese usuario ya existe y está en la lista de asesores.'); }
       }
       await sa.signOut().catch(() => { });
-      try { await db.doc('usuarios/' + uid).set({ usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null, horario: d.horario || null, creado: TS() }); }
+      try { await db.doc('usuarios/' + uid).set({ usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null, horario: d.horario || null, dias: d.dias || null, creado: TS() }); }
       catch (e) { throw new Error('La cuenta se creó, pero no se pudo guardar el perfil (' + err(e) + '). Pulsa otra vez «Crear asesor» con el mismo usuario y contraseña para terminar.'); }
     },
     actualizarUsuario: (uid, c) => db.doc('usuarios/' + uid).update(c).catch(e => { throw new Error(err(e)); }),
@@ -292,7 +295,7 @@ function apiDemo() {
     async crearUsuario(d) {
       if (Object.values(S.usuarios).some(x => x.usuario === d.usuario.toLowerCase())) throw new Error('Ese usuario ya existe.');
       if (d.clave.length < 8) throw new Error('La contraseña debe tener al menos 8 caracteres.');
-      const uid = rid(); S.usuarios[uid] = { usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null, horario: d.horario || null }; S.claves[uid] = d.clave; save();
+      const uid = rid(); S.usuarios[uid] = { usuario: d.usuario.toLowerCase(), nombre: d.nombre, rol: 'asesor', activo: true, lugar: d.lugar || null, horario: d.horario || null, dias: d.dias || null }; S.claves[uid] = d.clave; save();
     },
     async actualizarUsuario(uid, c) { Object.assign(S.usuarios[uid], c); save(); },
     async marcaManual(d) { S.marcas.push({ id: rid(), ...d, lat: null, lng: null, acc: null, gps: 'manual', manual: true, porAdmin: yo.uid }); save(); },
@@ -528,7 +531,7 @@ function vistaAsesor() {
   // ¿La ubicación está fuera del radio del lugar asignado (o no se pudo obtener)? Si es así, se pide una observación.
   const fueraDeZona = p => { const l = yo.lugar; if (!l || l.lat == null) return null; if (p.gps !== 'ok') return { sinGps: true }; const dist = distancia(p.lat, p.lng, l.lat, l.lng); return dist > (l.radio || 150) ? { dist } : null; };
   const txtLejos = z => z.sinGps ? 'No pudimos obtener tu ubicación. Activa el GPS o escribe el motivo.' : `Estás a ${metros(z.dist)} de ${yo.lugar.nombre || 'tu lugar asignado'} (radio permitido: ${yo.lugar.radio || 150} m). Escribe el motivo.`;
-  quitar.push(api.config(c => { cfg = yo.horario ? { ...c, horario: { ...c.horario, ...yo.horario } } : c; pintarMarcar(); }));
+  quitar.push(api.config(c => { cfg = { ...c, ...(yo.dias && yo.dias.length ? { dias: yo.dias } : {}), horario: { ...c.horario, ...(yo.horario || {}) } }; pintarMarcar(); }));
   quitar.push(api.marcasDe(yo.uid, hoy, hoy, l => { marcas = l; pintarMarcar(); }));
   quitar.push(api.verifsDe(yo.uid, hoy, l => { verifs = l; pintarVerif(); }));
   if (api.estadoAvisos() === 'granted') api.activarAvisos(false).catch(() => { });
@@ -677,7 +680,7 @@ function vistaAdmin() {
   const cortarR = () => { subR.forEach(f => f()); subR = []; };
   quitar.push(cortarR);
   quitar.push(api.config(c => { cfg = c; pintar(); }));
-  quitar.push(api.usuarios(l => { us = l; for (const k in HORARIOS) delete HORARIOS[k]; l.forEach(u => { if (u.horario) HORARIOS[u.uid] = u.horario; }); pintar(); }));
+  quitar.push(api.usuarios(l => { us = l; for (const k in HORARIOS) delete HORARIOS[k]; for (const k in DIAS_U) delete DIAS_U[k]; l.forEach(u => { if (u.horario) HORARIOS[u.uid] = u.horario; if (u.dias && u.dias.length) DIAS_U[u.uid] = u.dias; }); pintar(); }));
   quitar.push(api.tokens(t => { toks = t; if (tab === 'asesores') pintar(); }));
   quitar.push(api.marcasRango(hoy, hoy, l => { mHoy = l; if (tab === 'hoy') pintar(); }));
   quitar.push(api.verifsRango(hoy, hoy, l => { vHoy = l; if (tab === 'hoy') pintar(); }));
@@ -711,19 +714,21 @@ function vistaAdmin() {
   }
 
   function pintarHoy() {
-    const v = $('#vista'), A = asesores().filter(u => u.activo), now = Date.now();
+    const v = $('#vista'), now = Date.now();
     const porU = uid => validas(mHoy.filter(m => m.uid === uid));
+    const A = asesores().filter(u => u.activo && (trabaja(hoy, u.uid, cfg) || porU(u.uid).length)), libres = asesores().filter(u => u.activo && !A.includes(u));
     const ent = A.filter(u => porU(u.uid).some(m => m.tipo === 'entrada'));
     const tarde = ent.filter(u => { const m = porU(u.uid).find(x => x.tipo === 'entrada'); return desvio(m, cfg) > cfg.tolDespues; });
     const est = vHoy.map(x => ({ x, e: estadoV(x) }));
     const enZona = est.filter(o => o.e.t === 'En zona' || o.e.t === 'Respondió').length, alertas = est.filter(o => o.e.alerta).length;
-    const lab = laborable(hoy, cfg);
-    if (!$('#tHoy')) v.innerHTML = `<div class="cab"><h2 id="tit"></h2><span class="mute small" id="sub"></span></div><div class="kpis" id="k"></div><div id="alDisp"></div><div class="dos"><div class="scroll"><table class="stack"><thead><tr><th>Asesor</th><th>Entrada</th><th>Almuerzo</th><th>Regreso</th><th>Salida</th><th>Verificación</th></tr></thead><tbody id="tHoy"></tbody></table></div><div class="mapa" id="mapa"></div></div>`;
+    const lab = A.length > 0;
+    if (!$('#tHoy')) v.innerHTML = `<div class="cab"><h2 id="tit"></h2><span class="mute small" id="sub"></span></div><div class="kpis" id="k"></div><div id="alDisp"></div><div class="dos"><div class="scroll"><table class="stack"><thead><tr><th>Asesor</th><th>Entrada</th><th>Almuerzo</th><th>Regreso</th><th>Salida</th><th>Verificación</th></tr></thead><tbody id="tHoy"></tbody></table></div><div class="mapa" id="mapa"></div></div><p class="small mute" id="libres"></p>`;
     if (!$('#tHoy').dataset.listo) { $('#tHoy').dataset.listo = '1'; $('#tHoy').addEventListener('click', e => { const b = e.target.closest('[data-verificar]'); if (b) verificarAhora(b.dataset.verificar); }); }
     const p = ecP(now); $('#tit').textContent = DIAS[p.wd] + ' ' + p.d + ' de ' + MESES[p.m - 1];
     $('#sub').textContent = lab ? `Horario ${cfg.horario.entrada} · ${cfg.horario.almuerzo} · ${cfg.horario.regreso} · ${cfg.horario.salida}` : 'Hoy no es día laborable';
     $('#k').innerHTML = [[A.length, 'asesores activos'], [ent.length, 'marcaron entrada'], [tarde.length, 'llegaron tarde', tarde.length], [A.length - ent.length, 'sin marcar entrada', lab && now > msDe(hoy, cfg.horario.entrada) + cfg.tolDespues * 6e4 && A.length - ent.length], [enZona, 'verificaciones confirmadas'], [alertas, 'verificaciones con alerta', alertas]]
       .map(([n, t, w]) => `<div><div class="num${w ? ' w' : ''}">${n}</div><p>${t}</p></div>`).join('');
+    $('#libres').textContent = libres.length ? 'Hoy no les toca trabajar: ' + libres.map(u => u.nombre).join(', ') + '.' : '';
     const porUA = {}; aHoy.slice().sort((x, y) => (x.ts || 0) - (y.ts || 0)).forEach(a => (porUA[a.uid] = porUA[a.uid] || []).push(a));
     $('#alDisp').innerHTML = aHoy.length ? `<div class="alerta-disp" role="alert"><b>Intentos de usar una cuenta desde otro dispositivo hoy</b><ul>${Object.entries(porUA).map(([uid, l]) => `<li><b>${esc(nom(uid))}</b>: ${l.length} ${l.length === 1 ? 'intento' : 'intentos'}; el último a las ${hora(l[l.length - 1].ts)} desde ${esc(l[l.length - 1].modelo || 'otro dispositivo')}.</li>`).join('')}</ul></div>` : '';
     $('#tHoy').innerHTML = A.length ? A.map(u => { const ms = porU(u.uid), vs = est.filter(o => o.x.uid === u.uid);
@@ -846,10 +851,10 @@ function vistaAdmin() {
       const [y, m] = $('#fM').value.split('-').map(Number); if (!y) return;
       const a = y * 1e4 + m * 100 + 1, b = sumarDias(m === 12 ? (y + 1) * 1e4 + 101 : y * 1e4 + (m + 1) * 100 + 1, -1);
       rango(a, b, (M, V) => {
-        const labs = []; for (let d = a; d <= b && d < hoy; d = sumarDias(d, 1)) if (laborable(d, cfg)) labs.push(d);
+        const todos = []; for (let d = a; d <= b && d < hoy; d = sumarDias(d, 1)) todos.push(d);
         filas = asesores().map(u => {
           const ms = validas(M.filter(x => x.uid === u.uid)), vs = V.filter(x => x.uid === u.uid).map(estadoV);
-          const ent = ms.filter(x => x.tipo === 'entrada');
+          const ent = ms.filter(x => x.tipo === 'entrada'), labs = todos.filter(d => trabaja(d, u.uid, cfg));
           return [u.nombre, new Set(ent.map(x => x.dia)).size, ent.filter(x => desvio(x, cfg) > cfg.tolDespues).length, ms.filter(x => fuera(x, cfg)).length, ms.filter(x => fuera(x, cfg) && !x.obs).length,
             labs.reduce((s, d) => s + Math.max(0, 4 - new Set(ms.filter(x => x.dia === d).map(x => x.tipo)).size), 0),
             vs.filter(e => e.t !== 'No enviada' && e.t !== 'Programada' && e.t !== 'Por enviar').length, vs.filter(e => e.t === 'En zona' || e.t === 'Respondió').length, vs.filter(e => e.t === 'Fuera de zona' || e.t === 'Respondió sin GPS').length, vs.filter(e => e.t === 'Sin respuesta').length];
@@ -873,17 +878,20 @@ function vistaAdmin() {
         <label>Latitud<input name="lat" inputmode="decimal" placeholder="-2.8974"></label><label>Longitud<input name="lng" inputmode="decimal" placeholder="-79.0045"></label>
         <label>Radio permitido (m)<input name="radio" type="number" min="30" max="5000" value="150"></label>
         <fieldset class="hp"><legend><label class="chk"><input type="checkbox" name="hp"> Horario personalizado</label></legend><div class="rejilla">${TIPOS.map(t => `<label>${NOMBRE[t]}<input type="time" name="hp_${t}" value="${cfg.horario[t]}" disabled></label>`).join('')}</div><p class="small mute">Si no lo marcas, el asesor usa el horario general (${TIPOS.map(t => cfg.horario[t]).join(' · ')}).</p></fieldset>
+        <fieldset class="hp"><legend><label class="chk"><input type="checkbox" name="dp"> Días de trabajo personalizados</label></legend><div class="dias" style="padding:6px 0">${[1, 2, 3, 4, 5, 6, 0].map(d => `<label><input type="checkbox" name="dd" value="${d}" ${cfg.dias.includes(d) ? 'checked' : ''} disabled>${DIAS[d]}</label>`).join('')}</div><p class="small mute">Por ejemplo, solo sábado y domingo. Los días que no marques, la app no le pide marcas ni se los cuenta como faltas. Si no lo marcas, usa los días generales de Ajustes.</p></fieldset>
         <button type="button" id="aqui">Usar mi ubicación actual</button><button class="prim" id="gN">Crear asesor</button>
       </form><p class="small mute">Para copiar coordenadas: en Google Maps mantén presionado el lugar y copia los dos números que aparecen. El asesor podrá cambiar su contraseña desde su app.</p></details>
       <div class="scroll" style="margin-top:16px"><table class="stack"><thead><tr><th>Nombre</th><th>Usuario</th><th>Lugar asignado</th><th>Notificaciones</th><th>Dispositivo</th><th>Estado</th><th></th></tr></thead><tbody>
-      ${asesores().map(u => `<tr><td><b>${esc(u.nombre)}</b></td><td>${esc(u.usuario)}</td><td>${u.lugar && u.lugar.lat != null ? `<a href="${mapsUrl(u.lugar.lat, u.lugar.lng)}" target="_blank" rel="noopener">${esc(u.lugar.nombre || 'Ver')}</a> · ${u.lugar.radio || 150} m` : '<span class="tag a">sin lugar</span>'}${u.horario ? `<span class="small mute" style="display:block">Horario propio: ${TIPOS.map(t => esc(u.horario[t])).join(' · ')}</span>` : ''}</td><td>${toks[u.uid] ? '<span class="tag ok">activas</span>' : '<span class="tag w">no activadas</span>'}</td><td>${celDisp(u)}</td><td>${u.activo ? '<span class="tag ok">activo</span>' : '<span class="tag">inactivo</span>'}</td><td style="white-space:nowrap"><button data-ed="${esc(u.uid)}">Editar</button> <button data-act="${esc(u.uid)}">${u.activo ? 'Desactivar' : 'Activar'}</button></td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Todavía no hay asesores.</td></tr>'}
+      ${asesores().map(u => `<tr><td><b>${esc(u.nombre)}</b></td><td>${esc(u.usuario)}</td><td>${u.lugar && u.lugar.lat != null ? `<a href="${mapsUrl(u.lugar.lat, u.lugar.lng)}" target="_blank" rel="noopener">${esc(u.lugar.nombre || 'Ver')}</a> · ${u.lugar.radio || 150} m` : '<span class="tag a">sin lugar</span>'}${u.horario ? `<span class="small mute" style="display:block">Horario propio: ${TIPOS.map(t => esc(u.horario[t])).join(' · ')}</span>` : ''}${u.dias && u.dias.length ? `<span class="small mute" style="display:block">Días: ${[1, 2, 3, 4, 5, 6, 0].filter(d => u.dias.includes(d)).map(d => DIAS[d].slice(0, 3)).join(', ')}</span>` : ''}</td><td>${toks[u.uid] ? '<span class="tag ok">activas</span>' : '<span class="tag w">no activadas</span>'}</td><td>${celDisp(u)}</td><td>${u.activo ? '<span class="tag ok">activo</span>' : '<span class="tag">inactivo</span>'}</td><td style="white-space:nowrap"><button data-ed="${esc(u.uid)}">Editar</button> <button data-act="${esc(u.uid)}">${u.activo ? 'Desactivar' : 'Activar'}</button></td></tr>`).join('') || '<tr><td colspan="7" class="vacio">Todavía no hay asesores.</td></tr>'}
       </tbody></table></div>
       <p class="small mute">Si un asesor olvida su contraseña: desactívalo y créale un usuario nuevo (por ejemplo, «asesor3b»). Su historial anterior se conserva.</p>`;
     const f = $('#fNuevo');
     const ponerHorario = (h, marcar) => { f.hp.checked = !!marcar; TIPOS.forEach(t => { f['hp_' + t].value = (h && h[t]) || cfg.horario[t]; f['hp_' + t].disabled = !marcar; }); };
     f.hp.addEventListener('change', () => TIPOS.forEach(t => { f['hp_' + t].disabled = !f.hp.checked; }));
-    if (keep) { for (const [k, val] of Object.entries(keep)) if (f[k] && k !== 'hp') f[k].value = val; if (keep.hp) ponerHorario(Object.fromEntries(TIPOS.map(t => [t, keep['hp_' + t]])), true); }
-    const modoEditar = uid => { const u = us.find(x => x.uid === uid); f.dataset.uid = uid; ponerHorario(u.horario, !!u.horario); f.closest('details').open = true; $('#sumN').textContent = 'Editar: ' + u.nombre; f.nombre.value = u.nombre; f.usuario.value = u.usuario; f.usuario.disabled = true; f.clave.disabled = true; f.clave.required = false; f.lnom.value = (u.lugar && u.lugar.nombre) || ''; f.lat.value = u.lugar && u.lugar.lat != null ? u.lugar.lat : ''; f.lng.value = u.lugar && u.lugar.lng != null ? u.lugar.lng : ''; f.radio.value = (u.lugar && u.lugar.radio) || 150; $('#gN').textContent = 'Guardar cambios'; f.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    const ponerDias = (ds, marcar) => { f.dp.checked = !!marcar; $$('input[name=dd]', f).forEach(c => { c.checked = (ds || cfg.dias).includes(+c.value); c.disabled = !marcar; }); };
+    f.dp.addEventListener('change', () => $$('input[name=dd]', f).forEach(c => { c.disabled = !f.dp.checked; }));
+    if (keep) { for (const [k, val] of Object.entries(keep)) if (f[k] && k !== 'hp' && k !== 'dp' && k !== 'dd') f[k].value = val; if (keep.hp) ponerHorario(Object.fromEntries(TIPOS.map(t => [t, keep['hp_' + t]])), true); }
+    const modoEditar = uid => { const u = us.find(x => x.uid === uid); f.dataset.uid = uid; ponerHorario(u.horario, !!u.horario); ponerDias(u.dias, !!(u.dias && u.dias.length)); f.closest('details').open = true; $('#sumN').textContent = 'Editar: ' + u.nombre; f.nombre.value = u.nombre; f.usuario.value = u.usuario; f.usuario.disabled = true; f.clave.disabled = true; f.clave.required = false; f.lnom.value = (u.lugar && u.lugar.nombre) || ''; f.lat.value = u.lugar && u.lugar.lat != null ? u.lugar.lat : ''; f.lng.value = u.lugar && u.lugar.lng != null ? u.lugar.lng : ''; f.radio.value = (u.lugar && u.lugar.radio) || 150; $('#gN').textContent = 'Guardar cambios'; f.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
     if (editando) modoEditar(editando);
     $$('[data-ed]').forEach(b => b.addEventListener('click', () => modoEditar(b.dataset.ed)));
     $$('[data-quitar]').forEach(b => b.addEventListener('click', () => {
@@ -900,10 +908,12 @@ function vistaAdmin() {
       if ((f.lat.value || f.lng.value) && !lugar) { toast('Revisa la latitud y la longitud.', true); return; }
       const horario = f.hp.checked ? Object.fromEntries(TIPOS.map(t => [t, f['hp_' + t].value])) : null;
       if (horario && !(TIPOS.every(t => /^\d\d:\d\d$/.test(horario[t])) && horario.entrada < horario.almuerzo && horario.almuerzo < horario.regreso && horario.regreso < horario.salida)) { toast('Revisa el horario: cada hora debe ser posterior a la anterior.', true); return; }
+      const dias = f.dp.checked ? $$('input[name=dd]:checked', f).map(c => +c.value) : null;
+      if (dias && !dias.length) { toast('Marca al menos un día de trabajo.', true); return; }
       $('#gN').disabled = true;
       try {
-        if (f.dataset.uid) { const u = us.find(x => x.uid === f.dataset.uid), nuevo = { nombre: f.nombre.value.trim(), lugar, horario }; await api.actualizarUsuario(f.dataset.uid, nuevo); registrar('Editó un asesor', u.nombre, f.dataset.uid, { nombre: u.nombre, lugar: u.lugar || null, horario: u.horario || null }, nuevo); toast('Cambios guardados.'); }
-        else { const nuevo = { nombre: f.nombre.value.trim(), usuario: f.usuario.value.trim().toLowerCase(), lugar, horario }; await api.crearUsuario({ ...nuevo, clave: f.clave.value }); registrar('Creó un asesor', nuevo.nombre + ' (' + nuevo.usuario + ')', null, null, nuevo); toast('Asesor creado. Entrégale su usuario y contraseña.'); }
+        if (f.dataset.uid) { const u = us.find(x => x.uid === f.dataset.uid), nuevo = { nombre: f.nombre.value.trim(), lugar, horario, dias }; await api.actualizarUsuario(f.dataset.uid, nuevo); registrar('Editó un asesor', u.nombre, f.dataset.uid, { nombre: u.nombre, lugar: u.lugar || null, horario: u.horario || null, dias: u.dias || null }, nuevo); toast('Cambios guardados.'); }
+        else { const nuevo = { nombre: f.nombre.value.trim(), usuario: f.usuario.value.trim().toLowerCase(), lugar, horario, dias }; await api.crearUsuario({ ...nuevo, clave: f.clave.value }); registrar('Creó un asesor', nuevo.nombre + ' (' + nuevo.usuario + ')', null, null, nuevo); toast('Asesor creado. Entrégale su usuario y contraseña.'); }
         f.reset(); delete f.dataset.uid; pintarAsesores();
       } catch (x) { toast(x.message, true); $('#gN').disabled = false; }
     });
