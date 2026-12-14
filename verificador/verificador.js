@@ -30,8 +30,8 @@ async function main() {
   const cs = await db.doc('config/general').get();
   const c = cs.exists ? cs.data() : {};
   const cfg = { ...DEF, ...c, horario: { ...DEF.horario, ...(c.horario || {}) } };
-  if (!cfg.dias.includes(p.wd) || (cfg.feriados || []).includes(iso)) { console.log('Hoy no es laborable.'); return; }
-  await agendar(dia, cfg);
+  if ((cfg.feriados || []).includes(iso)) { console.log('Hoy es feriado.'); return; }
+  await agendar(dia, cfg, p.wd);
   await enviar(dia, cfg, now);
   await cerrar(dia, now);
 }
@@ -53,7 +53,7 @@ function sortear(vs, n) {
   return out.sort((a, b) => a - b);
 }
 
-async function agendar(dia, cfg) {
+async function agendar(dia, cfg, wd) {
   const ref = db.doc('agenda/' + dia);
   if ((await ref.get()).exists) return;
   const n = Math.max(0, Math.min(3, cfg.verifPorDia | 0));
@@ -62,6 +62,9 @@ async function agendar(dia, cfg) {
     if ((await t.get(ref)).exists) return;
     let total = 0;
     for (const u of us.docs) {
+      // Solo los asesores a los que les toca trabajar hoy (días personalizados o los generales).
+      const dias = (u.data().dias && u.data().dias.length) ? u.data().dias : cfg.dias;
+      if (!dias.includes(wd)) continue;
       // Cada asesor usa su horario personalizado si lo tiene; si no, el general.
       const vs = ventanas(dia, { ...cfg, horario: { ...cfg.horario, ...(u.data().horario || {}) } });
       for (const ms of (n && vs.length ? sortear(vs, n) : [])) {
