@@ -64,7 +64,7 @@ async function agendar(dia, cfg, wd) {
     for (const u of us.docs) {
       // Solo los asesores a los que les toca trabajar hoy (días personalizados o los generales).
       const dias = (u.data().dias && u.data().dias.length) ? u.data().dias : cfg.dias;
-      if (!dias.includes(wd) || u.data().horarioLibre) continue; // con horario libre no hay ventanas fijas: solo «Verificar ahora»
+      if (!dias.includes(wd) || u.data().horarioLibre || u.data().prueba) continue; // usuarios de prueba: sin control // con horario libre no hay ventanas fijas: solo «Verificar ahora»
       // Cada asesor usa su horario personalizado si lo tiene; si no, el general.
       const vs = ventanas(dia, { ...cfg, horario: { ...cfg.horario, ...(u.data().horario || {}) } });
       for (const ms of (n && vs.length ? sortear(vs, n) : [])) {
